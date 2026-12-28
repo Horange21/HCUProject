@@ -1,0 +1,1042 @@
+You are developing a standalone Python chess engine named egnaroH.
+
+This is a substantial project. I want a functional chess engine,
+a persistent learning system, an adaptive playing personality,
+and a locally hosted website with a complete graphical interface.
+
+The project must be written in Python.
+
+I am providing an existing Minecraft Skript chess engine named
+ChessEngine.sk.
+
+IMPORTANT:
+Use this file as the reference for the existing command interface,
+gameplay conventions, and functionality.
+
+Do NOT simply translate its existing engine into Python.
+egnaroH must have its own independent architecture, search system,
+evaluation, opening repertoire, and learning behavior.
+
+However, its user-facing commands must remain familiar.
+
+==================================================
+1. CORE IDENTITY
+==================================================
+
+Name: egnaroH
+
+egnaroH is an adaptive chess engine.
+
+Its initial chess knowledge is predefined, but its playing
+personality must develop through actual gameplay.
+
+Do not permanently assign an archetype such as aggressive,
+defensive, positional, or tactical.
+
+Instead, allow its personality to emerge through experience.
+
+It should independently develop preferences regarding:
+
+- Tactical complexity.
+- Positional play.
+- Material sacrifices.
+- King safety.
+- Pawn structures.
+- Initiative.
+- Attacking opportunities.
+- Defensive techniques.
+- Opening preferences.
+- Endgame approaches.
+
+Its personality must be measurable and persistent.
+
+It must not randomly change its personality.
+
+Changes must be supported by accumulated gameplay evidence.
+
+==================================================
+2. CHESS ENGINE
+==================================================
+
+Implement a complete legal chess engine.
+
+Required rules:
+
+- All standard piece movements.
+- Castling.
+- En passant.
+- Pawn promotion.
+- Check.
+- Checkmate.
+- Stalemate.
+- Threefold repetition.
+- Fifty-move rule.
+- Insufficient material.
+- Draw detection.
+
+Use a reliable chess library such as python-chess for
+legal move generation, board representation, and PGN handling.
+
+Do not waste development time reinventing already reliable
+chess-rule implementations.
+
+However, implement egnaroH's own search and evaluation systems.
+
+SEARCH ALGORITHM:
+
+Use iterative deepening.
+
+The engine must progressively search:
+
+Depth 1
+Depth 2
+Depth 3
+Depth 4
+...
+Until the available search budget expires.
+
+Required search components:
+
+- Alpha-beta pruning.
+- Transposition tables.
+- Move ordering.
+- Quiescence search.
+- Principal variation tracking.
+- Iterative deepening.
+- Check extensions.
+- Mate-distance evaluation.
+- Repetition handling.
+- Search time management.
+
+The engine must always retain its last completed iteration
+so it can return a valid move when its search budget expires.
+
+Allow configurable search depth and thinking time.
+
+Do not promise a particular playing strength without testing.
+
+==================================================
+3. CHECKMATE-FOCUSED PLAYSTYLE
+==================================================
+
+egnaroH's primary objective is CHECKMATE.
+
+Its evaluation should strongly prioritize:
+
+1. Delivering forced checkmate.
+2. Preventing forced checkmate.
+3. Creating mating threats.
+4. Finding forcing tactical sequences.
+5. Improving attacking opportunities.
+6. Maintaining positional advantages.
+7. Preserving material when appropriate.
+
+Implement mate-distance scoring.
+
+A forced checkmate must be valued above ordinary material
+or positional advantages.
+
+The engine should recognize:
+
+- Back-rank mating patterns.
+- Smothered mates.
+- Arabian mates.
+- Anastasia's mate.
+- Corridor mates.
+- Basic king-and-piece mating patterns.
+- Common mating nets.
+- Forcing sacrifices leading to mate.
+
+Do not hardcode these patterns as the only way to find mate.
+The search algorithm must still calculate actual legal
+mating sequences.
+
+A queen sacrifice leading to forced checkmate should be
+preferred over keeping the queen when the calculation
+supports that conclusion.
+
+However, do not make the engine sacrifice material
+without sufficient compensation.
+
+==================================================
+4. OPENING REPERTOIRE
+==================================================
+
+Implement 10 White openings and 10 Black defenses.
+
+WHITE:
+
+1. Italian Game.
+2. Ruy Lopez.
+3. Queen's Gambit.
+4. London System.
+5. King's Indian Attack.
+6. Scotch Game.
+7. Vienna Game.
+8. English Opening.
+9. Catalan Opening.
+10. Réti Opening.
+
+BLACK:
+
+1. Sicilian Defense.
+2. French Defense.
+3. Caro-Kann Defense.
+4. King's Indian Defense.
+5. Nimzo-Indian Defense.
+6. Queen's Gambit Declined.
+7. Slav Defense.
+8. Pirc Defense.
+9. Scandinavian Defense.
+10. Grünfeld Defense.
+
+THEORY REQUIREMENTS:
+
+Do not just store the first 5-10 moves of each opening.
+
+Build a structured opening database containing:
+
+- Mainlines.
+- Common variations.
+- Alternative continuations.
+- Transpositions.
+- Known tactical ideas.
+- Typical pawn structures.
+- Positional objectives.
+- Common mistakes.
+- Theoretical evaluations where available.
+
+Aim for broad and meaningful theoretical coverage.
+
+Use reliable, legally accessible opening data.
+
+Clearly distinguish verified opening theory from
+egnaroH's own learned preferences.
+
+Opening knowledge must not override a clearly superior
+calculated move.
+
+The engine should gradually develop preferences for
+certain openings based on its own results.
+
+==================================================
+5. ADAPTIVE LEARNING SYSTEM
+==================================================
+
+THIS IS ONE OF THE MOST IMPORTANT PARTS OF THE PROJECT.
+
+egnaroH must learn from gameplay.
+
+Create three distinct learning layers.
+
+LAYER A: EXPERIENCE
+
+Record completed games.
+
+Collect:
+
+- Moves played.
+- Positions encountered.
+- Search evaluations.
+- Search depth.
+- Selected moves.
+- Alternative candidate moves.
+- Tactical opportunities.
+- Missed opportunities.
+- Game results.
+- Opening variations.
+- Endgame outcomes.
+
+LAYER B: ANALYSIS
+
+After each game, analyze its decisions.
+
+Identify:
+
+- Mistakes.
+- Blunders.
+- Missed tactical opportunities.
+- Missed mating sequences.
+- Poor positional decisions.
+- Successful sacrifices.
+- Effective defensive decisions.
+- Repeated strategic patterns.
+
+Evaluate decisions based on the position and available
+alternatives, not simply whether the game was won.
+
+A move can be excellent in a losing game.
+
+A move can be terrible in a winning game.
+
+Do not confuse outcomes with decision quality.
+
+LAYER C: PERSONALITY DEVELOPMENT
+
+Use accumulated evidence to adjust egnaroH's
+strategic preferences.
+
+For example:
+
+If aggressive play consistently produces good positions,
+egnaroH may gradually develop a stronger preference for it.
+
+If a particular opening repeatedly produces poor positions,
+its preference for that opening may decrease.
+
+If its sacrifices consistently fail, it should become
+more selective about sacrificing material.
+
+These adjustments must influence its actual evaluation
+and decision-making.
+
+Do not simply generate personality descriptions.
+
+The personality must have measurable effects on chess decisions.
+
+Use confidence-weighted updates and avoid overreacting
+to individual games.
+
+Prevent catastrophic learning from a small sample.
+
+Keep the original chess fundamentals intact.
+
+==================================================
+6. PERSISTENT MEMORY
+==================================================
+
+All learned information must survive restarting the program.
+
+Use persistent local storage.
+
+Suggested structure:
+
+memory/
+    memory.json
+    experience.db
+    personality.json
+    opening_preferences.json
+
+Use SQLite for large-scale game and experience records.
+
+Use JSON for human-readable personality information
+and configuration.
+
+Include:
+
+- Save/load functionality.
+- Data validation.
+- Safe updates.
+- Backup support.
+- Memory integrity checks.
+
+The user must be able to inspect what egnaroH has learned.
+
+Provide commands to inspect, enable, disable, and reset learning.
+
+Resetting learning must require explicit confirmation
+and must not accidentally delete archived PGNs.
+
+==================================================
+7. COMPATIBLE COMMAND INTERFACE
+==================================================
+
+The command interface must resemble HorangeChessBot.
+
+Reference ChessEngine.sk for existing conventions.
+
+Preserve these commands:
+
+/board
+Displays the current board.
+
+/move e2 e4
+Makes a move.
+
+/move a7 a8 n
+Makes a move with promotion.
+
+/fen <FEN>
+Loads a FEN position.
+
+/togglegame w
+Makes egnaroH play White.
+
+/togglegame b
+Makes egnaroH play Black.
+
+/togglegame
+Stops the current bot game.
+
+/hcb
+Displays engine status and diagnostics.
+
+/learning
+Displays learning statistics.
+
+/learning on
+Enables learning.
+
+/learning off
+Disables learning.
+
+/learning reset
+Resets learned information after confirmation.
+
+/teach good
+Provides positive feedback about the last engine move.
+
+/teach bad
+Provides negative feedback about the last engine move.
+
+/selfplay <sets>
+Runs paired self-play.
+
+/selfplay stop
+Stops self-play.
+
+Preserve the familiar command syntax wherever practical.
+
+Commands should be case-insensitive where appropriate.
+
+Invalid moves must not alter the board.
+
+The engine must never play twice for one player move.
+
+All commands must work independently of the website.
+
+The command-line interface and website must communicate
+with the same engine instance and game state.
+
+Do not create two separate chess engines for these interfaces.
+
+==================================================
+8. LOCAL WEBSITE
+==================================================
+
+Create a locally hosted website.
+
+Use:
+
+- Python.
+- Flask.
+- HTML.
+- CSS.
+- JavaScript.
+- WebSockets or an equivalent real-time communication system.
+
+When main.py launches:
+
+1. Initialize egnaroH.
+2. Initialize its memory.
+3. Start the local web server.
+4. Automatically open the homepage in the default browser.
+
+Use a configurable local port.
+
+Avoid opening multiple browser tabs if the program
+is restarted or the server is already running.
+
+The website must work locally without internet access
+after installation.
+
+==================================================
+9. WEBSITE HOMEPAGE
+==================================================
+
+Create a polished, modern chess interface.
+
+The design should be dark, clean, and professional.
+
+Use an orange accent color that reflects egnaroH's identity.
+
+The homepage must have three primary sections.
+
+A. PLAY AGAINST EGNAROH
+
+Provide:
+
+- Play as White.
+- Play as Black.
+
+Display a fully interactive chessboard.
+
+Include:
+
+- Legal move interaction.
+- Move highlighting.
+- Last-move highlighting.
+- Check highlighting.
+- Promotion selection.
+- Move history.
+- Current turn.
+- Game result.
+- New game button.
+- Resignation option.
+
+Allow the user to inspect the position.
+
+B. WATCH SELF-PLAY
+
+Allow egnaroH to play against another instance of itself.
+
+Display:
+
+- Live chessboard.
+- White's thinking status.
+- Black's thinking status.
+- Current search depth.
+- Evaluation.
+- Principal variation.
+- Move history.
+- Game result.
+
+Include:
+
+- Start.
+- Pause.
+- Resume.
+- Stop.
+- Step forward.
+- Adjustable thinking time.
+- Adjustable search depth.
+- Adjustable playback speed.
+
+Do not freeze the website while the engine calculates.
+
+C. GAME ARCHIVE
+
+Display completed games.
+
+Include:
+
+- Date.
+- White player.
+- Black player.
+- Result.
+- Number of moves.
+- Opening identification.
+- PGN download.
+- Game replay.
+
+==================================================
+10. AUTOMATIC PGN GENERATION
+==================================================
+
+Every completed game MUST automatically produce
+a separate PGN file.
+
+This applies to:
+
+- Human versus egnaroH.
+- egnaroH versus egnaroH.
+- Command-line games.
+
+Suggested directory:
+
+games/
+    2026-12-28_game001.pgn
+    2026-12-28_game002.pgn
+    2026-12-28_game003.pgn
+
+Use unique filenames.
+
+Never overwrite existing games.
+
+Include valid PGN headers:
+
+Event
+Site
+Date
+Round
+White
+Black
+Result
+ECO
+Opening
+TimeControl
+
+Where applicable, include engine version and game mode.
+
+Ensure PGNs can be opened by standard chess software.
+
+Add download buttons to the website.
+
+Allow replaying archived games directly in the browser.
+
+==================================================
+11. THE EVOLUTION DASHBOARD
+==================================================
+
+THIS IS A MAJOR FEATURE.
+
+Create a dedicated website section named:
+
+THE EVOLUTION OF EGNAROH
+
+The purpose is to visually demonstrate how egnaroH
+develops its own chess personality through experience.
+
+I want to observe its development over hundreds
+or thousands of games.
+
+Do not make this a decorative statistics page.
+
+Every metric must be calculated from actual recorded data.
+
+DASHBOARD SECTION A: OVERALL PERFORMANCE
+
+Display:
+
+- Total games.
+- Wins.
+- Losses.
+- Draws.
+- Win rate.
+- Draw rate.
+- Loss rate.
+- Average game length.
+- Average search depth.
+- Average thinking time.
+- Checkmate frequency.
+
+Use interactive charts.
+
+Allow filtering by:
+
+- Last 10 games.
+- Last 50 games.
+- Last 100 games.
+- Last 500 games.
+- All games.
+
+DASHBOARD SECTION B: PERSONALITY EVOLUTION
+
+Visualize the development of egnaroH's strategic preferences.
+
+Track measurable tendencies such as:
+
+- Aggressiveness.
+- Positional preference.
+- Tactical preference.
+- Sacrifice tolerance.
+- King safety preference.
+- Initiative preference.
+- Defensive preference.
+- Material preservation preference.
+
+Show how these values change over time.
+
+IMPORTANT:
+
+These must be actual parameters used by the engine's
+evaluation function.
+
+Do not invent arbitrary personality percentages.
+
+Every personality metric must have a documented relationship
+with the engine's decision-making.
+
+Include historical charts showing how these preferences
+developed across different game samples.
+
+DASHBOARD SECTION C: OPENING PERFORMANCE
+
+Display all 20 opening repertoire entries.
+
+For each opening show:
+
+- Games played.
+- Wins.
+- Draws.
+- Losses.
+- Success rate.
+- Average game length.
+- Average evaluation after the opening phase.
+- Current engine preference.
+
+Allow sorting and filtering.
+
+DASHBOARD SECTION D: TACTICAL DEVELOPMENT
+
+Track:
+
+- Checkmates delivered.
+- Checkmates missed.
+- Mating opportunities found.
+- Tactical blunders.
+- Successful sacrifices.
+- Failed sacrifices.
+- Forks.
+- Pins.
+- Skewers.
+- Discovered attacks.
+- Tactical combinations.
+
+Only record tactical events when they are actually
+detected and verified.
+
+DASHBOARD SECTION E: STRATEGIC DEVELOPMENT
+
+Track:
+
+- Pawn structure preferences.
+- Piece activity.
+- King safety.
+- Space advantages.
+- Initiative.
+- Endgame performance.
+- Positional evaluation accuracy.
+
+Display historical trends.
+
+DASHBOARD SECTION F: LEARNING HISTORY
+
+Create a chronological timeline.
+
+For example:
+
+Game 001:
+egnaroH learned that an early queen attack was
+ineffective against accurate development.
+
+Game 025:
+Its preference for king safety increased.
+
+Game 078:
+Its Sicilian Defense performance improved.
+
+Game 120:
+It reduced its tendency to sacrifice material
+without sufficient compensation.
+
+These are EXAMPLES of the presentation.
+
+Actual entries must be generated from real analysis.
+
+Do not fabricate learning events.
+
+Each learning event should explain:
+
+- What was observed.
+- What evidence supported the change.
+- Which parameter changed.
+- How much it changed.
+- Whether the change improved subsequent results.
+
+DASHBOARD SECTION G: PERSONALITY PROFILE
+
+Generate a readable description of egnaroH's current
+playing personality based on its actual learned parameters.
+
+For example, it might eventually become:
+
+"An opportunistic attacking player that favors
+initiative and tactical complications while
+maintaining relatively strong king safety."
+
+This description must be generated from its actual
+personality parameters.
+
+Do not hardcode a predetermined archetype.
+
+==================================================
+12. SELF-PLAY SYSTEM
+==================================================
+
+Implement proper self-play.
+
+Allow the user to configure:
+
+- Number of sets.
+- Search depth.
+- Thinking time.
+- Learning enabled/disabled.
+- White and Black configurations.
+
+A set should consist of two games:
+
+Game 1:
+Full configuration plays White.
+Full configuration plays Black.
+
+Game 2:
+Reverse colors.
+
+For normal personality development, both sides should
+use the same current personality and engine configuration.
+
+Avoid introducing arbitrary strength differences.
+
+Support larger self-play batches.
+
+Provide progress information.
+
+Save every completed game automatically.
+
+IMPORTANT:
+
+Prevent learning from becoming a feedback loop that
+reinforces its own mistakes.
+
+Use evaluation against independent test positions,
+historical checkpoints, and controlled comparisons
+to measure whether learning actually improves play.
+
+Do not assume self-play wins automatically mean improvement.
+
+==================================================
+13. TESTING AND VALIDATION
+==================================================
+
+Do not consider the project complete just because
+the program launches.
+
+Test:
+
+- Legal move generation.
+- Castling.
+- En passant.
+- Promotion.
+- Check detection.
+- Checkmate.
+- Stalemate.
+- Draw rules.
+- FEN loading.
+- PGN export.
+- PGN import.
+- Search correctness.
+- Iterative deepening.
+- Search interruption.
+- Transposition table.
+- Memory persistence.
+- Learning updates.
+- Website communication.
+- Simultaneous interface access.
+- Self-play.
+- Game archive.
+- Dashboard statistics.
+
+Run at least 10 sets of self-play.
+
+That means 20 games.
+
+Save the resulting PGNs.
+
+Analyze:
+
+- Wins.
+- Losses.
+- Draws.
+- Repetitions.
+- Missed mates.
+- Tactical mistakes.
+- Opening performance.
+- Search behavior.
+
+Fix serious bugs before proceeding.
+
+==================================================
+14. PROJECT STRUCTURE
+==================================================
+
+Use a clean modular structure.
+
+egnaroH/
+|
+|-- main.py
+|-- engine.py
+|-- search.py
+|-- evaluation.py
+|-- openings.py
+|-- learning.py
+|-- personality.py
+|-- interface.py
+|-- game_manager.py
+|-- pgn_manager.py
+|-- config.py
+|
+|-- web/
+|   |-- app.py
+|   |-- templates/
+|   |   |-- index.html
+|   |   |-- play.html
+|   |   |-- selfplay.html
+|   |   |-- archive.html
+|   |   |-- evolution.html
+|   |
+|   |-- static/
+|       |-- css/
+|       |   |-- style.css
+|       |
+|       |-- js/
+|           |-- app.js
+|           |-- chessboard.js
+|           |-- evolution.js
+|
+|-- memory/
+|   |-- memory.json
+|   |-- personality.json
+|   |-- opening_preferences.json
+|
+|-- database/
+|   |-- experience.db
+|
+|-- games/
+|
+|-- tests/
+|
+|-- requirements.txt
+|
+|-- README.md
+
+You may adjust this structure if necessary,
+but maintain clear separation of responsibilities.
+
+==================================================
+15. IMPORTANT DEVELOPMENT RULES
+==================================================
+
+1. Do not produce placeholder implementations for
+   important features.
+
+2. Do not simulate learning by randomly changing
+   personality values.
+
+3. Do not fabricate dashboard statistics.
+
+4. Do not sacrifice chess engine functionality
+   for website aesthetics.
+
+5. Do not let the website block engine calculations.
+
+6. Do not allow memory corruption when the program
+   closes unexpectedly.
+
+7. Do not overwrite archived PGNs.
+
+8. Do not make the website dependent on an internet
+   connection after installation.
+
+9. Keep the command-line interface functional.
+
+10. Preserve the familiar HorangeChessBot commands.
+
+11. Use modular, maintainable code.
+
+12. Explain any feature that cannot be implemented
+    reliably rather than pretending it works.
+
+13. Prioritize correctness over superficial complexity.
+
+14. Make the engine's learning system inspectable.
+
+15. Keep the engine's personality independent from
+    any external predefined playing archetype.
+
+==================================================
+16. FINAL DELIVERABLES
+==================================================
+
+I expect:
+
+1. Complete Python source code.
+2. Working local website.
+3. Persistent learning system.
+4. Adaptive personality system.
+5. Opening repertoire.
+6. Iterative deepening search.
+7. Checkmate-focused evaluation.
+8. Compatible command interface.
+9. Automatic PGN generation.
+10. Game archive.
+11. Evolution dashboard.
+12. Self-play functionality.
+13. Test suite.
+14. README with installation and usage instructions.
+15. requirements.txt.
+
+The final result should be a complete project folder.
+
+Do not just send isolated code snippets.
+
+If possible, package the finished project into a ZIP.
+
+==================================================
+17. DEVELOPMENT PRIORITIES
+==================================================
+
+Develop in this order:
+
+PHASE 1:
+Working chess engine and command interface.
+
+PHASE 2:
+Iterative deepening, alpha-beta, and evaluation.
+
+PHASE 3:
+Opening repertoire.
+
+PHASE 4:
+Persistent experience recording and learning.
+
+PHASE 5:
+Adaptive personality.
+
+PHASE 6:
+Local website and interactive chessboard.
+
+PHASE 7:
+Automatic PGN archive.
+
+PHASE 8:
+Evolution dashboard.
+
+PHASE 9:
+Self-play testing and refinement.
+
+Do not skip phases.
+
+You may implement multiple phases together if the
+architecture remains stable.
+
+Before finishing, verify that all major components
+actually work together.
+
+The ultimate objective:
+
+Create a chess engine that begins with a foundation
+of chess knowledge, learns from its own experiences,
+gradually develops its own strategic identity, and
+allows its creator to observe that evolution through
+a dedicated local website.
+
+Its personality should not be decided by its creator.
+
+It should be developed through chess.
+
+ADDITIONAL RECOMMENDATION: PERSONALITY SNAPSHOTS
+
+Implement versioned personality snapshots.
+
+Each snapshot must preserve:
+
+- Personality parameters.
+- Learning sample count.
+- Creation date.
+- Performance metrics at the time.
+- Engine configuration.
+- A short evidence-based description.
+
+Allow the user to:
+
+- Compare two snapshots.
+- Restore an earlier snapshot.
+- Run an older snapshot against the current personality.
+- Track whether newer learning actually improved performance.
+
+Never overwrite the best-performing snapshot without
+retaining the previous version.
+
+Personality snapshots must be based on actual stored
+parameters and measured results, not invented labels.

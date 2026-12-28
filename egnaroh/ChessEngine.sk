@@ -1,0 +1,2584 @@
+# ==========================================
+# CHESS ENGINE
+# White: uppercase
+# Black: lowercase
+# Empty: .
+# ==========================================
+
+on load:
+    delete {chess_sq::*}
+    delete {chess::*}
+
+    set {_files::*} to 1, 2, 3, 4, 5, 6, 7 and 8
+
+    loop {_files::*}:
+        set {_file} to loop-value
+        loop 8 times:
+            set {chess_sq::%{_file}%::%loop-number%} to "."
+
+    set {chess::turn} to "w"
+    set {chess::castle} to "-"
+    set {chess::ep} to "-"
+    set {chess::halfmove} to 0
+    set {chess::fullmove} to 1
+
+
+# ==========================================
+# FEN LOADER
+# ==========================================
+
+command /fen <text>:
+    trigger:
+        set {_fields::*} to arg-1 split at " "
+        set {_files::*} to 1, 2, 3, 4, 5, 6, 7 and 8
+
+        if size of {_fields::*} is not 6:
+            send "Invalid FEN: expected 6 fields."
+            stop
+
+        set {_rows::*} to {_fields::1} split at "/"
+
+        if size of {_rows::*} is not 8:
+            send "Invalid FEN: expected 8 ranks."
+            stop
+
+        set {_turn} to {_fields::2}
+        set {_castle} to {_fields::3}
+        set {_ep} to {_fields::4}
+        set {_half} to {_fields::5} parsed as integer
+        set {_full} to {_fields::6} parsed as integer
+
+        if {_turn} is not "w":
+            if {_turn} is not "b":
+                send "Invalid FEN: turn must be w or b."
+                stop
+
+        if {_half} is not set:
+            send "Invalid halfmove clock."
+            stop
+
+        if {_full} is not set:
+            send "Invalid fullmove number."
+            stop
+
+        if {_half} < 0:
+            send "Invalid halfmove clock."
+            stop
+
+        if {_full} < 1:
+            send "Invalid fullmove number."
+            stop
+
+        loop {_rows::*}:
+            set {_rank} to 9 - (loop-index parsed as integer)
+            set {_row} to loop-value-1
+            set {_chars::*} to {_row} split at ""
+            set {_fileIndex} to 1
+
+            loop {_chars::*}:
+                set {_char} to loop-value-2
+
+                if "12345678" contains {_char}:
+                    set {_count} to {_char} parsed as integer
+
+                    loop {_count} times:
+                        if {_fileIndex} > 8:
+                            send "Invalid FEN: rank too long."
+                            stop
+
+                        set {_file} to {_files::%{_fileIndex}%}
+                        set {_board::%{_file}%::%{_rank}%} to "."
+                        add 1 to {_fileIndex}
+
+                else if "PNBRQKpnbrqk" contains {_char}:
+                    if {_fileIndex} > 8:
+                        send "Invalid FEN: rank too long."
+                        stop
+
+                    set {_file} to {_files::%{_fileIndex}%}
+                    set {_board::%{_file}%::%{_rank}%} to {_char}
+                    add 1 to {_fileIndex}
+
+                else:
+                    send "Invalid FEN character."
+                    stop
+
+            if {_fileIndex} is not 9:
+                send "Invalid FEN: rank too short."
+                stop
+
+        delete {chess_sq::*}
+
+        loop {_files::*}:
+            set {_file} to loop-value-1
+
+            loop 8 times:
+                set {chess_sq::%{_file}%::%loop-number%} to {_board::%{_file}%::%loop-number%}
+
+        set {chess::turn} to {_turn}
+        set {chess::castle} to {_castle}
+        set {chess::ep} to {_ep}
+        set {chess::halfmove} to {_half}
+        set {chess::fullmove} to {_full}
+
+        if {chess::pgn} is set:
+            if {chess::over} is not true:
+                chess_printPGN("*")
+        delete {chess::over}
+        delete {chess::result}
+        delete {chess::pgn}
+        delete {chess::hkey::*}
+        delete {chess::hside::*}
+        delete {chess::htags::*}
+        delete {chess::lastKey}
+        delete {chess::lastDiff}
+        delete {chess::side::*}
+        delete {chess::line}
+        delete {chess::std}
+        if chess_isStart() is true:
+            set {chess::std} to true
+        delete {chess::seen::*}
+        add chess_positionKey() to {chess::seen::*}
+        send "FEN loaded successfully."
+        if {chess::bot} is {chess::turn}:
+            chess_botTurn()
+
+
+# ==========================================
+# BOARD DISPLAY
+# ==========================================
+
+command /board:
+    trigger:
+        set {_files::*} to 1, 2, 3, 4, 5, 6, 7 and 8
+
+        send "Turn: %{chess::turn}% | Castle: %{chess::castle}% | EP: %{chess::ep}% | Half: %{chess::halfmove}% | Full: %{chess::fullmove}%"
+
+        loop 8 times:
+            set {_rank} to 9 - loop-number
+            set {_line} to ""
+
+            loop {_files::*}:
+                set {_file} to loop-value-2
+                set {_piece} to {chess_sq::%{_file}%::%{_rank}%}
+
+                if {_piece} is ".":
+                    set {_piece} to "e"
+
+                set {_line} to "%{_line}%%{_piece}%"
+
+            send "%{_line}%"
+
+
+# ==========================================
+# RULES
+# ==========================================
+
+function chess_own(p: text, side: text) :: boolean:
+    if {_side} is "w":
+        if "PNBRQK" contains {_p}:
+            return true
+    else if "pnbrqk" contains {_p}:
+        return true
+    return false
+
+# Is square (f, r) attacked by side "by"?
+function chess_attacked(f: number, r: number, by: text) :: boolean:
+    set {_pawn} to "P"
+    set {_knight} to "N"
+    set {_bishop} to "B"
+    set {_rook} to "R"
+    set {_queen} to "Q"
+    set {_king} to "K"
+    set {_dir} to 1
+    if {_by} is "b":
+        set {_pawn} to "p"
+        set {_knight} to "n"
+        set {_bishop} to "b"
+        set {_rook} to "r"
+        set {_queen} to "q"
+        set {_king} to "k"
+        set {_dir} to -1
+    set {_pr} to {_r} - {_dir}
+    set {_left} to {_f} - 1
+    set {_right} to {_f} + 1
+    if {chess_sq::%{_left}%::%{_pr}%} is {_pawn}:
+        return true
+    if {chess_sq::%{_right}%::%{_pr}%} is {_pawn}:
+        return true
+    loop integers between -2 and 2:
+        set {_dx} to loop-value-1
+        loop integers between -2 and 2:
+            set {_dy} to loop-value-2
+            set {_x} to {_f} + {_dx}
+            set {_y} to {_r} + {_dy}
+            set {_sum} to abs({_dx}) + abs({_dy})
+            if {_sum} is 3:
+                if {chess_sq::%{_x}%::%{_y}%} is {_knight}:
+                    return true
+            if abs({_dx}) <= 1:
+                if abs({_dy}) <= 1:
+                    if {_sum} is not 0:
+                        if {chess_sq::%{_x}%::%{_y}%} is {_king}:
+                            return true
+    loop integers between -1 and 1:
+        set {_dx} to loop-value-1
+        loop integers between -1 and 1:
+            set {_dy} to loop-value-2
+            set {_sum} to abs({_dx}) + abs({_dy})
+            if {_sum} is not 0:
+                set {_x} to {_f}
+                set {_y} to {_r}
+                loop 7 times:
+                    add {_dx} to {_x}
+                    add {_dy} to {_y}
+                    set {_p} to {chess_sq::%{_x}%::%{_y}%}
+                    if {_p} is not set:
+                        exit 1 loop
+                    if {_p} is not ".":
+                        if {_p} is {_queen}:
+                            return true
+                        if {_sum} is 1:
+                            if {_p} is {_rook}:
+                                return true
+                        else if {_p} is {_bishop}:
+                            return true
+                        exit 1 loop
+    return false
+
+function chess_inCheck(side: text) :: boolean:
+    set {_k} to "K"
+    set {_enemy} to "b"
+    if {_side} is "b":
+        set {_k} to "k"
+        set {_enemy} to "w"
+    loop integers between 1 and 8:
+        set {_f} to loop-value-1
+        loop integers between 1 and 8:
+            set {_r} to loop-value-2
+            if {chess_sq::%{_f}%::%{_r}%} is {_k}:
+                return chess_attacked({_f}, {_r}, {_enemy})
+    return false
+
+# Movement rules, ignoring whether your king is left in check
+function chess_pseudo(ff: number, fr: number, tf: number, tr: number) :: boolean:
+    set {_p} to {chess_sq::%{_ff}%::%{_fr}%}
+    set {_t} to {chess_sq::%{_tf}%::%{_tr}%}
+    set {_side} to {chess::turn}
+    if chess_own({_p}, {_side}) is false:
+        return false
+    if chess_own({_t}, {_side}) is true:
+        return false
+    if {_t} is "K" or "k":
+        return false
+    set {_dx} to {_tf} - {_ff}
+    set {_dy} to {_tr} - {_fr}
+    set {_ax} to abs({_dx})
+    set {_ay} to abs({_dy})
+    if {_ax} is 0:
+        if {_ay} is 0:
+            return false
+
+    if {_p} is "P" or "p":
+        set {_dir} to 1
+        set {_start} to 2
+        if {_side} is "b":
+            set {_dir} to -1
+            set {_start} to 7
+        if {_dx} is 0:
+            if {_t} is not ".":
+                return false
+            if {_dy} is {_dir}:
+                return true
+            if {_dy} is {_dir} * 2:
+                if {_fr} is {_start}:
+                    set {_mid} to {_fr} + {_dir}
+                    if {chess_sq::%{_ff}%::%{_mid}%} is ".":
+                        return true
+            return false
+        if {_ax} is 1:
+            if {_dy} is {_dir}:
+                if {_t} is not ".":
+                    return true
+                set {_files::*} to "a", "b", "c", "d", "e", "f", "g" and "h"
+                set {_name} to "%{_files::%{_tf}%}%%{_tr}%"
+                if {chess::ep} is {_name}:
+                    return true
+        return false
+
+    if {_p} is "N" or "n":
+        set {_prod} to {_ax} * {_ay}
+        if {_prod} is 2:
+            return true
+        return false
+
+    if {_p} is "K" or "k":
+        if {_ax} <= 1:
+            if {_ay} <= 1:
+                return true
+        # Castling
+        set {_home} to 1
+        set {_enemy} to "b"
+        set {_ks} to "K"
+        set {_qs} to "Q"
+        set {_rook} to "R"
+        if {_side} is "b":
+            set {_home} to 8
+            set {_enemy} to "w"
+            set {_ks} to "k"
+            set {_qs} to "q"
+            set {_rook} to "r"
+        if {_ff} is not 5:
+            return false
+        if {_fr} is not {_home}:
+            return false
+        if {_tr} is not {_home}:
+            return false
+        if {_ax} is not 2:
+            return false
+        if chess_attacked(5, {_home}, {_enemy}) is true:
+            return false
+        if {_tf} is 7:
+            if {chess::castle} contains {_ks}:
+                if {chess_sq::8::%{_home}%} is {_rook}:
+                    if {chess_sq::6::%{_home}%} is ".":
+                        if {chess_sq::7::%{_home}%} is ".":
+                            if chess_attacked(6, {_home}, {_enemy}) is false:
+                                return true
+        if {_tf} is 3:
+            if {chess::castle} contains {_qs}:
+                if {chess_sq::1::%{_home}%} is {_rook}:
+                    if {chess_sq::2::%{_home}%} is ".":
+                        if {chess_sq::3::%{_home}%} is ".":
+                            if {chess_sq::4::%{_home}%} is ".":
+                                if chess_attacked(4, {_home}, {_enemy}) is false:
+                                    return true
+        return false
+
+    # Sliding pieces
+    set {_straight} to false
+    set {_diagonal} to false
+    if {_dx} is 0:
+        set {_straight} to true
+    if {_dy} is 0:
+        set {_straight} to true
+    if {_ax} is {_ay}:
+        set {_diagonal} to true
+    if {_p} is "R" or "r":
+        if {_straight} is false:
+            return false
+    else if {_p} is "B" or "b":
+        if {_diagonal} is false:
+            return false
+    else if {_straight} is false:
+        if {_diagonal} is false:
+            return false
+    set {_sx} to 0
+    set {_sy} to 0
+    if {_dx} > 0:
+        set {_sx} to 1
+    if {_dx} < 0:
+        set {_sx} to -1
+    if {_dy} > 0:
+        set {_sy} to 1
+    if {_dy} < 0:
+        set {_sy} to -1
+    set {_x} to {_ff} + {_sx}
+    set {_y} to {_fr} + {_sy}
+    loop 7 times:
+        set {_done} to false
+        if {_x} is {_tf}:
+            if {_y} is {_tr}:
+                set {_done} to true
+        if {_done} is true:
+            exit 1 loop
+        if {chess_sq::%{_x}%::%{_y}%} is not ".":
+            return false
+        add {_sx} to {_x}
+        add {_sy} to {_y}
+    return true
+
+# Full legality: try the move, look for check, undo
+function chess_legal(ff: number, fr: number, tf: number, tr: number) :: boolean:
+    if chess_pseudo({_ff}, {_fr}, {_tf}, {_tr}) is false:
+        return false
+    set {_p} to {chess_sq::%{_ff}%::%{_fr}%}
+    set {_t} to {chess_sq::%{_tf}%::%{_tr}%}
+    set {_ep} to false
+    if {_p} is "P" or "p":
+        if {_ff} is not {_tf}:
+            if {_t} is ".":
+                set {_ep} to true
+                set {_victim} to {chess_sq::%{_tf}%::%{_fr}%}
+                set {chess_sq::%{_tf}%::%{_fr}%} to "."
+    set {chess_sq::%{_ff}%::%{_fr}%} to "."
+    set {chess_sq::%{_tf}%::%{_tr}%} to {_p}
+    set {_bad} to chess_inCheck({chess::turn})
+    set {chess_sq::%{_ff}%::%{_fr}%} to {_p}
+    set {chess_sq::%{_tf}%::%{_tr}%} to {_t}
+    if {_ep} is true:
+        set {chess_sq::%{_tf}%::%{_fr}%} to {_victim}
+    if {_bad} is true:
+        return false
+    return true
+
+function chess_hasMove() :: boolean:
+    loop integers between 1 and 8:
+        set {_ff} to loop-value-1
+        loop integers between 1 and 8:
+            set {_fr} to loop-value-2
+            if chess_own({chess_sq::%{_ff}%::%{_fr}%}, {chess::turn}) is true:
+                loop integers between 1 and 8:
+                    set {_tf} to loop-value-3
+                    loop integers between 1 and 8:
+                        set {_tr} to loop-value-4
+                        if chess_legal({_ff}, {_fr}, {_tf}, {_tr}) is true:
+                            return true
+    return false
+
+
+# ==========================================
+# MOVE COMMAND:  /move e2 e4   /move a7 a8 n
+# ==========================================
+
+command /move <text> <text> [<text>]:
+    trigger:
+        if "a" is "A":
+            send "Set 'case sensitive: true' in plugins/Skript/config.sk, then restart."
+            stop
+        if {chess::over} is true:
+            send "Game is over. Load a FEN to start again."
+            stop
+        if {chess::bot} is {chess::turn}:
+            if {chess::botMoving} is not set:
+                send "It's HorangeChessBot's turn."
+                stop
+        if length of arg-1 is not 2:
+            send "Invalid starting square."
+            stop
+        if length of arg-2 is not 2:
+            send "Invalid destination square."
+            stop
+
+        set {_files::*} to "a", "b", "c", "d", "e", "f", "g" and "h"
+        set {_a} to first character of arg-1
+        set {_b} to first character of arg-2
+        loop {_files::*}:
+            if loop-value is {_a}:
+                set {_ff} to loop-index parsed as integer
+            if loop-value is {_b}:
+                set {_tf} to loop-index parsed as integer
+        set {_x} to last character of arg-1
+        set {_y} to last character of arg-2
+        set {_fr} to {_x} parsed as integer
+        set {_tr} to {_y} parsed as integer
+        if "12345678" doesn't contain {_x}:
+            delete {_fr}
+        if "12345678" doesn't contain {_y}:
+            delete {_tr}
+        if {_ff} is not set:
+            send "Invalid starting square."
+            stop
+        if {_tf} is not set:
+            send "Invalid destination square."
+            stop
+        if {_fr} is not set:
+            send "Invalid starting square."
+            stop
+        if {_tr} is not set:
+            send "Invalid destination square."
+            stop
+
+        if chess_legal({_ff}, {_fr}, {_tf}, {_tr}) is false:
+            send "Illegal move."
+            stop
+
+        if {chess::learnOff} is not set:
+            set {_i} to size of {chess::hkey::*} + 1
+            set {chess::hkey::%{_i}%} to "%chess_key()%.%arg-1%%arg-2%"
+            set {chess::hside::%{_i}%} to {chess::turn}
+            if {chess::botMoving} is set:
+                set {chess::htags::%{_i}%} to {chess::lastTags}
+
+        set {_p} to {chess_sq::%{_ff}%::%{_fr}%}
+        set {_t} to {chess_sq::%{_tf}%::%{_tr}%}
+        set {_san} to ""
+        if {_p} is "N" or "n":
+            set {_san} to "N"
+        if {_p} is "B" or "b":
+            set {_san} to "B"
+        if {_p} is "R" or "r":
+            set {_san} to "R"
+        if {_p} is "Q" or "q":
+            set {_san} to "Q"
+        if {_p} is "K" or "k":
+            set {_san} to "K"
+        set {_takes} to false
+        if {_t} is not ".":
+            set {_takes} to true
+        if {_p} is "P" or "p":
+            if {_ff} is not {_tf}:
+                set {_takes} to true
+                set {_san} to {_a}
+        else:
+            set {_other} to false
+            set {_sameFile} to false
+            set {_sameRank} to false
+            loop integers between 1 and 8:
+                set {_ox} to loop-value-1
+                loop integers between 1 and 8:
+                    set {_oy} to loop-value-2
+                    if {chess_sq::%{_ox}%::%{_oy}%} is {_p}:
+                        set {_self} to false
+                        if {_ox} is {_ff}:
+                            if {_oy} is {_fr}:
+                                set {_self} to true
+                        if {_self} is false:
+                            if chess_legal({_ox}, {_oy}, {_tf}, {_tr}) is true:
+                                set {_other} to true
+                                if {_ox} is {_ff}:
+                                    set {_sameFile} to true
+                                if {_oy} is {_fr}:
+                                    set {_sameRank} to true
+            if {_other} is true:
+                if {_sameFile} is false:
+                    set {_san} to "%{_san}%%{_a}%"
+                else if {_sameRank} is false:
+                    set {_san} to "%{_san}%%{_fr}%"
+                else:
+                    set {_san} to "%{_san}%%{_a}%%{_fr}%"
+        if {_takes} is true:
+            set {_san} to "%{_san}%x"
+        set {_san} to "%{_san}%%arg-2%"
+        if {_p} is "K" or "k":
+            if {_tf} - {_ff} is 2:
+                set {_san} to "O-O"
+            if {_tf} - {_ff} is -2:
+                set {_san} to "O-O-O"
+
+        add 1 to {chess::halfmove}
+        if {_t} is not ".":
+            set {chess::halfmove} to 0
+
+        set {_newEp} to "-"
+        if {_p} is "P" or "p":
+            set {chess::halfmove} to 0
+            # En passant capture
+            if {_ff} is not {_tf}:
+                if {_t} is ".":
+                    set {chess_sq::%{_tf}%::%{_fr}%} to "."
+            set {_d} to {_tr} - {_fr}
+            if abs({_d}) is 2:
+                set {_mid} to ({_fr} + {_tr}) / 2
+                set {_newEp} to "%{_a}%%{_mid}%"
+        set {chess::ep} to {_newEp}
+
+        set {chess_sq::%{_ff}%::%{_fr}%} to "."
+        set {chess_sq::%{_tf}%::%{_tr}%} to {_p}
+
+        # Castling moves the rook too
+        if {_p} is "K" or "k":
+            set {_d} to {_tf} - {_ff}
+            if {_d} is 2:
+                set {chess_sq::6::%{_fr}%} to {chess_sq::8::%{_fr}%}
+                set {chess_sq::8::%{_fr}%} to "."
+            if {_d} is -2:
+                set {chess_sq::4::%{_fr}%} to {chess_sq::1::%{_fr}%}
+                set {chess_sq::1::%{_fr}%} to "."
+
+        # Promotion (queen unless you pick r, b or n)
+        set {_last} to false
+        if {_p} is "P":
+            if {_tr} is 8:
+                set {_last} to true
+                set {_new} to "Q"
+                if arg-3 is "r" or "R":
+                    set {_new} to "R"
+                if arg-3 is "b" or "B":
+                    set {_new} to "B"
+                if arg-3 is "n" or "N":
+                    set {_new} to "N"
+        if {_p} is "p":
+            if {_tr} is 1:
+                set {_last} to true
+                set {_new} to "q"
+                if arg-3 is "r" or "R":
+                    set {_new} to "r"
+                if arg-3 is "b" or "B":
+                    set {_new} to "b"
+                if arg-3 is "n" or "N":
+                    set {_new} to "n"
+        if {_last} is true:
+            set {chess_sq::%{_tf}%::%{_tr}%} to {_new}
+            set {_letter} to "Q"
+            if {_new} is "R" or "r":
+                set {_letter} to "R"
+            if {_new} is "B" or "b":
+                set {_letter} to "B"
+            if {_new} is "N" or "n":
+                set {_letter} to "N"
+            set {_san} to "%{_san}%=%{_letter}%"
+
+        # Castling rights
+        set {_c} to {chess::castle}
+        if {_p} is "K":
+            replace all "K" and "Q" in {_c} with ""
+        if {_p} is "k":
+            replace all "k" and "q" in {_c} with ""
+        loop "a1", "h1", "a8" and "h8":
+            set {_corner} to loop-value
+            set {_hit} to false
+            if arg-1 is {_corner}:
+                set {_hit} to true
+            if arg-2 is {_corner}:
+                set {_hit} to true
+            if {_hit} is true:
+                if {_corner} is "a1":
+                    replace all "Q" in {_c} with ""
+                if {_corner} is "h1":
+                    replace all "K" in {_c} with ""
+                if {_corner} is "a8":
+                    replace all "q" in {_c} with ""
+                if {_corner} is "h8":
+                    replace all "k" in {_c} with ""
+        if {_c} is "":
+            set {_c} to "-"
+        set {chess::castle} to {_c}
+
+        if {chess::turn} is "b":
+            add 1 to {chess::fullmove}
+            set {chess::turn} to "w"
+        else:
+            set {chess::turn} to "b"
+
+        send "Move: %arg-1% -> %arg-2%"
+        if sender is a player:
+            make player execute command "/board"
+        else:
+            execute console command "board"
+
+        set {_check} to chess_inCheck({chess::turn})
+        set {_canMove} to chess_hasMove()
+        if {_check} is true:
+            if {_canMove} is true:
+                set {_san} to "%{_san}%+"
+            else:
+                set {_hash} to first character of "##"
+                set {_san} to "%{_san}%%{_hash}%"
+
+        # The turn and move number have already advanced
+        set {_no} to {chess::fullmove}
+        if {chess::turn} is "b":
+            if {chess::pgn} is set:
+                set {chess::pgn} to "%{chess::pgn}% %{_no}%. %{_san}%"
+            else:
+                set {chess::pgn} to "%{_no}%. %{_san}%"
+        else:
+            subtract 1 from {_no}
+            if {chess::pgn} is set:
+                set {chess::pgn} to "%{chess::pgn}% %{_san}%"
+            else:
+                set {chess::pgn} to "%{_no}%... %{_san}%"
+        if {chess::line} is set:
+            set {chess::line} to "%{chess::line}%%arg-1%%arg-2% "
+        else:
+            set {chess::line} to "%arg-1%%arg-2% "
+
+        # threefold repetition (values are compared, so case matters)
+        set {_now} to chess_positionKey()
+        add {_now} to {chess::seen::*}
+        set {_times} to 0
+        loop {chess::seen::*}:
+            if loop-value is {_now}:
+                add 1 to {_times}
+
+        set {_tooLong} to false
+        if {chess::selfplay} is set:
+            if {chess::fullmove} > 150:
+                set {_tooLong} to true
+
+        if {_canMove} is false:
+            set {chess::over} to true
+            if {_check} is true:
+                send "Checkmate!"
+                if {chess::turn} is "b":
+                    chess_printPGN("1-0")
+                else:
+                    chess_printPGN("0-1")
+            else:
+                send "Stalemate, it's a draw."
+                chess_printPGN("1/2-1/2")
+        else if {_times} >= 3:
+            set {chess::over} to true
+            send "Draw by threefold repetition."
+            chess_printPGN("1/2-1/2")
+        else if {chess::halfmove} >= 100:
+            set {chess::over} to true
+            send "Draw by the 50-move rule."
+            chess_printPGN("1/2-1/2")
+        else if {_tooLong} is true:
+            set {chess::over} to true
+            send "Draw: self-play move limit."
+            chess_printPGN("1/2-1/2")
+        else if {_check} is true:
+            send "Check!"
+
+        if {chess::selfplay} is set:
+            set {chess::bot} to {chess::turn}
+            # Fast mode belongs to one colour, not the entire game.
+            delete {chess::fast}
+            if {chess::selfLeg} is 1:
+                if {chess::turn} is "b":
+                    set {chess::fast} to true
+            else:
+                if {chess::turn} is "w":
+                    set {chess::fast} to true
+
+        if {chess::bot} is {chess::turn}:
+            if {chess::over} is not true:
+                chess_botTurn()
+
+
+# ==========================================
+# HorangeChessBot
+# ==========================================
+
+command /togglegame [<text>]:
+    trigger:
+        if {chess::bot} is set:
+            delete {chess::bot}
+            delete {chess::selfplay}
+            delete {chess::fast}
+            add 1 to {chess::gen}
+            send "HorangeChessBot is off."
+            if {chess::pgn} is set:
+                if {chess::over} is not true:
+                    chess_printPGN("*")
+            stop
+        if {chess::turn} is not set:
+            send "Load a FEN first."
+            stop
+        if arg-1 is "w" or "W":
+            set {chess::bot} to "w"
+        else if arg-1 is "b" or "B":
+            set {chess::bot} to "b"
+        else:
+            send "Use /togglegame w or /togglegame b (the bot's colour)."
+            stop
+        delete {chess::botlast}
+        delete {chess::fast}
+        delete {chess::side::*}
+        delete {chess::player}
+        if sender is a player:
+            set {chess::player} to player
+        send "HorangeChessBot is on, playing %{chess::bot}%."
+        if {chess::bot} is {chess::turn}:
+            chess_botTurn()
+        else if sender is a player:
+            make player execute command "/board"
+        else:
+            execute console command "board"
+
+# Engine controls and diagnostics.
+# /hcb                 - show current status
+# /hcb search on|off   - toggle the lightweight five-ply search
+command /hcb [<text>] [<text>]:
+    trigger:
+        if arg-1 is "search":
+            if arg-2 is "off":
+                set {chess::searchOff} to true
+                send "HCB five-ply search: OFF. Opening-book and heuristic play remain active."
+                stop
+            else if arg-2 is "on":
+                delete {chess::searchOff}
+                send "HCB five-ply search: ON. It runs off-book or when materially ahead."
+                stop
+            send "Usage: /hcb search on|off"
+            stop
+
+        set {_botStatus} to "OFF"
+        if {chess::bot} is set:
+            set {_botStatus} to "ON (%{chess::bot}%)"
+        set {_searchStatus} to "ON"
+        if {chess::searchOff} is set:
+            set {_searchStatus} to "OFF"
+        if {chess::fast} is set:
+            set {_searchStatus} to "SKIPPED (fast mode)"
+        set {_learnStatus} to "ON"
+        if {chess::learnOff} is set:
+            set {_learnStatus} to "OFF"
+        send "&6HorangeChessBot &7| Bot: %{_botStatus}%"
+        send "&7Turn: %{chess::turn}% | Move: %{chess::fullmove}% | Game over: %{chess::over}%"
+        send "&7Five-ply search: %{_searchStatus}% | Learning: %{_learnStatus}%"
+        send "&7Book: follows known continuations; search activates off-book or when ahead."
+
+function chess_val(p: text) :: number:
+    if {_p} is "P" or "p":
+        return 1
+    if {_p} is "N" or "n":
+        return 3
+    if {_p} is "B" or "b":
+        return 3
+    if {_p} is "R" or "r":
+        return 5
+    if {_p} is "Q" or "q":
+        return 9
+    if {_p} is "K" or "k":
+        return 100
+    return 0
+
+# Value of the cheapest piece of side "by" attacking a square (0 = none)
+function chess_cheapest(f: number, r: number, by: text) :: number:
+    set {_min} to 999
+    loop integers between -2 and 2:
+        set {_dx} to loop-value-1
+        loop integers between -2 and 2:
+            set {_dy} to loop-value-2
+            if abs({_dx}) + abs({_dy}) is 3:
+                set {_x} to {_f} + {_dx}
+                set {_y} to {_r} + {_dy}
+                set {_a} to {chess_sq::%{_x}%::%{_y}%}
+                if chess_own({_a}, {_by}) is true:
+                    if {_a} is "N" or "n":
+                        if {_min} > 3:
+                            set {_min} to 3
+                            set {_sf} to {_x}
+                            set {_sr} to {_y}
+    loop integers between -1 and 1:
+        set {_dx} to loop-value-1
+        loop integers between -1 and 1:
+            set {_dy} to loop-value-2
+            set {_sum} to abs({_dx}) + abs({_dy})
+            if {_sum} is not 0:
+                set {_x} to {_f}
+                set {_y} to {_r}
+                set {_i} to 0
+                loop 7 times:
+                    add 1 to {_i}
+                    add {_dx} to {_x}
+                    add {_dy} to {_y}
+                    set {_a} to {chess_sq::%{_x}%::%{_y}%}
+                    if {_a} is not set:
+                        exit 1 loop
+                    if {_a} is not ".":
+                        if chess_own({_a}, {_by}) is true:
+                            set {_hit} to false
+                            if {_a} is "Q" or "q":
+                                set {_hit} to true
+                            if {_sum} is 1:
+                                if {_a} is "R" or "r":
+                                    set {_hit} to true
+                            else if {_a} is "B" or "b":
+                                set {_hit} to true
+                            if {_i} is 1:
+                                if {_a} is "K" or "k":
+                                    set {_hit} to true
+                                if {_sum} is 2:
+                                    if {_a} is "P":
+                                        if {_dy} is -1:
+                                            set {_hit} to true
+                                    if {_a} is "p":
+                                        if {_dy} is 1:
+                                            set {_hit} to true
+                            if {_hit} is true:
+                                set {_v} to chess_val({_a})
+                                if {_v} < {_min}:
+                                    set {_min} to {_v}
+                                    set {_sf} to {_x}
+                                    set {_sr} to {_y}
+                        exit 1 loop
+    if {_min} is 999:
+        return 0
+    set {chess::atf} to {_sf}
+    set {chess::atr} to {_sr}
+    return {_min}
+
+# Material that "side" stands to lose on this square
+# Material that "side" stands to lose on this square,
+# playing out every capture and recapture
+function chess_loss(f: number, r: number, side: text) :: number:
+    set {_enemy} to "b"
+    if {_side} is "b":
+        set {_enemy} to "w"
+    if chess_cheapest({_f}, {_r}, {_enemy}) is 0:
+        return 0
+    set {_af} to {chess::atf}
+    set {_ar} to {chess::atr}
+    set {_target} to {chess_sq::%{_f}%::%{_r}%}
+    set {_attacker} to {chess_sq::%{_af}%::%{_ar}%}
+    set {_v} to chess_val({_target})
+    set {chess_sq::%{_f}%::%{_r}%} to {_attacker}
+    set {chess_sq::%{_af}%::%{_ar}%} to "."
+    set {_back} to chess_loss({_f}, {_r}, {_enemy})
+    set {chess_sq::%{_f}%::%{_r}%} to {_target}
+    set {chess_sq::%{_af}%::%{_ar}%} to {_attacker}
+    set {_net} to {_v} - {_back}
+    if {_net} > 0:
+        return {_net}
+    return 0
+
+function chess_botTurn():
+    add 1 to {chess::gen}
+    set {_gen} to {chess::gen}
+    wait 10 ticks
+    if {chess::gen} is not {_gen}:
+        stop
+    if {chess::bot} is not {chess::turn}:
+        stop
+    set {_me} to {chess::turn}
+    set {_enemy} to "b"
+    set {_home} to 1
+    if {_me} is "b":
+        set {_enemy} to "w"
+        set {_home} to 8
+    set {_files::*} to "a", "b", "c", "d", "e", "f", "g" and "h"
+
+    # 1. Position assessment
+    set {_diff} to 0
+    set {_big} to 0
+    loop integers between 1 and 8:
+        set {_f} to loop-value-1
+        loop integers between 1 and 8:
+            set {_r} to loop-value-2
+            set {_pc} to {chess_sq::%{_f}%::%{_r}%}
+            set {_v} to chess_val({_pc})
+            if {_v} > 0:
+                if {_v} < 100:
+                    if chess_own({_pc}, {_me}) is true:
+                        add {_v} to {_diff}
+                    else:
+                        subtract {_v} from {_diff}
+                    if {_v} > 1:
+                        add {_v} to {_big}
+    set {chess::lastKey} to {chess::side::%{_me}%::key}
+    set {chess::lastTags} to {chess::side::%{_me}%::tags}
+    set {chess::lastDiff} to {chess::side::%{_me}%::diff}
+    if {chess::learnOff} is not set:
+        if {chess::lastDiff} is set:
+            set {_change} to {_diff} - {chess::lastDiff}
+            if {_change} <= -2:
+                chess_feedback(-3, -0.5)
+            if {_change} >= 2:
+                chess_feedback(1, 0.3)
+            delete {chess::lastDiff}
+    set {_key} to chess_key()
+    set {_state} to "Equal"
+    set {_aggro} to 4
+    if {_diff} >= 2:
+        set {_state} to "Winning"
+        set {_aggro} to 5
+    if {_diff} <= -2:
+        set {_state} to "Losing"
+        set {_aggro} to 3
+    set {_phase} to "middlegame"
+    if {chess::fullmove} <= 10:
+        set {_phase} to "opening"
+    if {_big} <= 26:
+        set {_phase} to "endgame"
+        set {_aggro} to 2
+
+    loop integers between 1 and 8:
+        set {_f} to loop-value-1
+        loop integers between 1 and 8:
+            set {_r} to loop-value-2
+            if chess_val({chess_sq::%{_f}%::%{_r}%}) is 100:
+                if chess_own({chess_sq::%{_f}%::%{_r}%}, {_enemy}) is true:
+                    set {_ekf} to {_f}
+                    set {_ekr} to {_r}
+    set {_rev} to "none"
+    set {_prev} to {chess::side::%{_me}%::move}
+    if {_prev} is set:
+        set {_pp::*} to {_prev} split at " "
+        set {_rev} to "%{_pp::2}% %{_pp::1}%"
+    set {_best} to -999999
+    loop integers between 1 and 8:
+        set {_ff} to loop-value-1
+        loop integers between 1 and 8:
+            set {_fr} to loop-value-2
+            set {_pc} to {chess_sq::%{_ff}%::%{_fr}%}
+            if chess_own({_pc}, {_me}) is true:
+                set {_wasHit} to chess_loss({_ff}, {_fr}, {_me})
+                loop integers between 1 and 8:
+                    set {_tf} to loop-value-3
+                    loop integers between 1 and 8:
+                        set {_tr} to loop-value-4
+                        if chess_legal({_ff}, {_fr}, {_tf}, {_tr}) is true:
+                            wait 1 tick
+                            if {chess::gen} is not {_gen}:
+                                stop
+                            if {chess::bot} is not {_me}:
+                                stop
+                            set {_repeatCount} to chess_nextOccurrences({_ff}, {_fr}, {_tf}, {_tr}, {_enemy})
+                            # Try the move
+                            set {_old} to {chess_sq::%{_tf}%::%{_tr}%}
+                            set {_new} to {_pc}
+                            set {_gain} to chess_val({_old})
+                            set {_ep} to false
+                            if {_pc} is "P" or "p":
+                                if {_ff} is not {_tf}:
+                                    if {_old} is ".":
+                                        set {_ep} to true
+                                        set {_victim} to {chess_sq::%{_tf}%::%{_fr}%}
+                                        set {chess_sq::%{_tf}%::%{_fr}%} to "."
+                                        set {_gain} to 1
+                                if {_tr} is 1 or 8:
+                                    set {_new} to "Q"
+                                    if {_me} is "b":
+                                        set {_new} to "q"
+                                    add 8 to {_gain}
+                            set {chess_sq::%{_ff}%::%{_fr}%} to "."
+                            set {chess_sq::%{_tf}%::%{_tr}%} to {_new}
+
+                            # 2-3. Safety, threats, forks
+                            set {_risk} to 0
+                            set {_threat} to 0
+                            set {_targets} to 0
+                            loop integers between 1 and 8:
+                                set {_x} to loop-value-5
+                                loop integers between 1 and 8:
+                                    set {_y} to loop-value-6
+                                    set {_o} to {chess_sq::%{_x}%::%{_y}%}
+                                    if chess_own({_o}, {_me}) is true:
+                                        set {_l} to chess_loss({_x}, {_y}, {_me})
+                                        if {_l} > {_risk}:
+                                            set {_risk} to {_l}
+                                    else if chess_own({_o}, {_enemy}) is true:
+                                        set {_l} to chess_loss({_x}, {_y}, {_enemy})
+                                        if {_l} > 0:
+                                            add 1 to {_targets}
+                                            if {_l} < 100:
+                                                if {_l} > {_threat}:
+                                                    set {_threat} to {_l}
+                            set {_safe} to false
+                            if chess_loss({_tf}, {_tr}, {_me}) is 0:
+                                set {_safe} to true
+
+                            set {_score} to {_gain} * 10 - {_risk} * 8
+                            if {_safe} is true:
+                                add {_threat} * {_aggro} to {_score}
+                                if {_targets} >= 2:
+                                    add 10 to {_score}
+
+                            # Skewers and pins
+                            if {_safe} is true:
+                                if {_new} is "B" or "b" or "R" or "r" or "Q" or "q":
+                                    loop integers between -1 and 1:
+                                        set {_dx} to loop-value-5
+                                        loop integers between -1 and 1:
+                                            set {_dy} to loop-value-6
+                                            set {_sum} to abs({_dx}) + abs({_dy})
+                                            set {_ok} to true
+                                            if {_sum} is 0:
+                                                set {_ok} to false
+                                            if {_new} is "R" or "r":
+                                                if {_sum} is not 1:
+                                                    set {_ok} to false
+                                            if {_new} is "B" or "b":
+                                                if {_sum} is not 2:
+                                                    set {_ok} to false
+                                            if {_ok} is true:
+                                                set {_x} to {_tf}
+                                                set {_y} to {_tr}
+                                                delete {_first}
+                                                loop 7 times:
+                                                    add {_dx} to {_x}
+                                                    add {_dy} to {_y}
+                                                    set {_o} to {chess_sq::%{_x}%::%{_y}%}
+                                                    if {_o} is not set:
+                                                        exit 1 loop
+                                                    if {_o} is not ".":
+                                                        if chess_own({_o}, {_enemy}) is false:
+                                                            exit 1 loop
+                                                        set {_v} to chess_val({_o})
+                                                        if {_first} is not set:
+                                                            set {_first} to {_v}
+                                                        else:
+                                                            if {_first} > {_v}:
+                                                                if {_v} > 1:
+                                                                    add {_v} * 3 to {_score}
+                                                            else if {_v} > {_first}:
+                                                                add 5 to {_score}
+                                                            exit 1 loop
+
+                            # Checks, mate, stalemate
+                            set {chess::turn} to {_enemy}
+                            set {_gives} to chess_inCheck({_enemy})
+                            set {_look} to {_gives}
+                            if {_state} is "Winning":
+                                set {_look} to true
+                            if {_look} is true:
+                                if chess_hasMove() is false:
+                                    if {_gives} is true:
+                                        set {_score} to 100000
+                                    else:
+                                        set {_score} to -500
+                                else if {_gives} is true:
+                                    if {_safe} is true:
+                                        add 4 to {_score}
+                            # Count the exact resulting position, including rights.
+                            # A repeated position is not automatically a draw until its third occurrence.
+                            set {_isRep} to false
+                            if {_repeatCount} >= 1:
+                                set {_isRep} to true
+
+                            # winning endgame: box the enemy king in
+                            if {_state} is "Winning":
+                                if {_phase} is "endgame":
+                                    set {_free} to 0
+                                    loop integers between -1 and 1:
+                                        set {_x} to {_ekf} + loop-value-5
+                                        loop integers between -1 and 1:
+                                            set {_y} to {_ekr} + loop-value-6
+                                            set {_o} to {chess_sq::%{_x}%::%{_y}%}
+                                            if {_o} is set:
+                                                if chess_own({_o}, {_enemy}) is false:
+                                                    if chess_attacked({_x}, {_y}, {_me}) is false:
+                                                        add 1 to {_free}
+                                    add (8 - {_free}) * 2 to {_score}
+                            set {chess::turn} to {_me}
+
+                            # Undo
+                            set {chess_sq::%{_ff}%::%{_fr}%} to {_pc}
+                            set {chess_sq::%{_tf}%::%{_tr}%} to {_old}
+                            if {_ep} is true:
+                                set {chess_sq::%{_tf}%::%{_fr}%} to {_victim}
+
+                            # 4-6. Opening, middlegame, endgame
+                            set {_adv} to abs({_tr} - {_home})
+                            set {_isPawn} to false
+                            if {_pc} is "P" or "p":
+                                set {_isPawn} to true
+                            if {_pc} is "K" or "k":
+                                if abs({_tf} - {_ff}) is 2:
+                                    add 6 to {_score}
+                                else if {_phase} is not "endgame":
+                                    subtract 3 from {_score}
+                                else if {_tf} is 3 or 4 or 5 or 6:
+                                    add 2 to {_score}
+                            if {_phase} is "opening":
+                                if {_pc} is "N" or "n" or "B" or "b":
+                                    if {_fr} is {_home}:
+                                        add 4 to {_score}
+                                    else:
+                                        subtract 2 from {_score}
+                                    if {_tf} is 1 or 8:
+                                        subtract 2 from {_score}
+                                if {_pc} is "Q" or "q":
+                                    subtract 3 from {_score}
+                                if {_isPawn} is true:
+                                    if {_tf} is 4 or 5:
+                                        add 3 to {_score}
+                                        if {_adv} is 3:
+                                            add 1 to {_score}
+                                    else:
+                                        add 0.5 to {_score}
+                            else if {_phase} is "middlegame":
+                                if {_adv} > abs({_fr} - {_home}):
+                                    add 1 to {_score}
+                                    if {_tf} is 3 or 4 or 5 or 6:
+                                        add 1 to {_score}
+                            else:
+                                if {_isPawn} is true:
+                                    add {_adv} to {_score}
+                                    if {_state} is "Winning":
+                                        add 4 to {_score}
+                                if {_state} is "Winning":
+                                    if {_pc} is "K" or "k":
+                                        set {_was} to abs({_ff} - {_ekf}) + abs({_fr} - {_ekr})
+                                        set {_is} to abs({_tf} - {_ekf}) + abs({_tr} - {_ekr})
+                                        add ({_was} - {_is}) * 3 to {_score}
+                                # No pointless even trades
+                                if {_diff} <= 0:
+                                    if {_safe} is false:
+                                        if {_gain} is chess_val({_pc}):
+                                            subtract 5 from {_score}
+
+                            set {_name} to "%{_files::%{_ff}%}%%{_fr}% %{_files::%{_tf}%}%%{_tr}%"
+                            set {_letter} to chess_letter({_pc})
+                            set {_rank} to abs({_tr} - {_home}) + 1
+                            set {_tags} to "%{_phase}%_%{_letter}% sq_%{_letter}%_%{_tf}%_%{_rank}%"
+                            if {_gain} > 0:
+                                set {_tags} to "%{_tags}% %{_state}%_capture"
+                            if {_gives} is true:
+                                set {_tags} to "%{_tags}% %{_state}%_check"
+                            if {_adv} > abs({_fr} - {_home}):
+                                set {_tags} to "%{_tags}% %{_state}%_advance"
+                            else if {_adv} < abs({_fr} - {_home}):
+                                set {_tags} to "%{_tags}% %{_state}%_retreat"
+                            if {_safe} is false:
+                                set {_tags} to "%{_tags}% %{_state}%_risky"
+                            set {_tagmap::%{_name}%} to {_tags}
+                            set {_posw::%{_name}%} to 0
+                            if {chess::learnOff} is not set:
+                                set {_mem} to yaml value "pos.%{_key}%.%{_files::%{_ff}%}%%{_fr}%%{_files::%{_tf}%}%%{_tr}%" from "horange"
+                                if {_mem} is set:
+                                    set {_posw::%{_name}%} to {_mem}
+                                    add {_mem} * 10 to {_score}
+                                set {_list::*} to {_tags} split at " "
+                                loop {_list::*}:
+                                    set {_w} to yaml value "tags.%loop-value-5%" from "horange"
+                                    if {_w} is set:
+                                        add {_w} * 3 to {_score}
+                            if {_name} is {_rev}:
+                                subtract 25 from {_score}
+                            set {_reps::%{_name}%} to {_repeatCount}
+                            # Winning: avoid even a second occurrence if another move exists.
+                            # Equal: strongly avoid cycles. Losing: still avoid them, but less aggressively.
+                            if {_repeatCount} > 0:
+                                if {_state} is "Winning":
+                                    subtract 100000 from {_score}
+                                else if {_state} is "Equal":
+                                    subtract 500 from {_score}
+                                    if {_repeatCount} >= 2:
+                                        subtract 5000 from {_score}
+                                else:
+                                    subtract 75 from {_score}
+                                    if {_repeatCount} >= 2:
+                                        subtract 1000 from {_score}
+                            set {_scores::%{_name}%} to {_score}
+                            if {_score} > {_best}:
+                                set {_best} to {_score}
+                                set {_move} to {_name}
+
+                            # 7. Fallback candidates
+                            set {_randomOk} to false
+                            if {_isPawn} is false:
+                                if chess_val({_pc}) < 100:
+                                    set {_randomOk} to true
+                            else if {_phase} is not "middlegame":
+                                set {_randomOk} to true
+                            if {_phase} is "opening":
+                                if {_pc} is "R" or "r" or "Q" or "q":
+                                    set {_randomOk} to false
+                                if {_pc} is "N" or "n" or "B" or "b":
+                                    if {_fr} is not {_home}:
+                                        set {_randomOk} to false
+                            if {_randomOk} is true:
+                                if {_wasHit} is 0:
+                                    if {_risk} is 0:
+                                        set {_from} to "%{_files::%{_ff}%}%%{_fr}%"
+                                        add {_name} to {_any::*}
+                                        if {_from} is not {chess::botlast}:
+                                            add {_name} to {_fresh::*}
+
+    if {_move} is not set:
+        stop
+    # A winning bot must not repeat a position while a non-repeating legal
+    # alternative exists. A forced repetition remains legal if none exists.
+    set {_nonRepeat} to false
+    loop {_reps::*}:
+        if loop-value is 0:
+            set {_nonRepeat} to true
+    set {_compatCond1} to false
+    if {_state} is "Winning":
+        if {_nonRepeat} is true:
+            set {_compatCond1} to true
+    if {_compatCond1} is true:
+        set {_best} to -999999999
+        loop {_scores::*}:
+            set {_candidate} to loop-index
+            if {_reps::%{_candidate}%} is 0:
+                if loop-value > {_best}:
+                    set {_best} to loop-value
+                    set {_move} to {_candidate}
+    # Prefer an exact opening-book continuation, before any search.
+    set {_bookFound} to false
+    if {chess::std} is true:
+        if {chess::fullmove} <= 8:
+            set {_prefix} to ""
+            if {chess::line} is set:
+                set {_prefix} to {chess::line}
+            set {_n} to 1
+            set {_played::*} to {_prefix} split at " "
+            loop {_played::*}:
+                if loop-value is not "":
+                    add 1 to {_n}
+            set {_book::*} to chess_book()
+            loop {_book::*}:
+                set {_entry} to loop-value
+                set {_match} to true
+                if {_prefix} is not "":
+                    if {_entry} doesn't start with {_prefix}:
+                        set {_match} to false
+                if {_match} is true:
+                    set {_tokens::*} to {_entry} split at " "
+                    set {_tok} to {_tokens::%{_n}%}
+                    if {_tok} is set:
+                        set {_cand} to "%first 2 characters of {_tok}% %last 2 characters of {_tok}%"
+                        if {_scores::%{_cand}%} is set:
+                            if {_reps::%{_cand}%} is 0:
+                                if {_posw::%{_cand}%} >= 0:
+                                    add {_cand} to {_picks::*}
+            if size of {_picks::*} > 0:
+                set {_bookFound} to true
+                set {_bookBest} to -999999999
+                loop {_picks::*}:
+                    set {_candidate} to loop-value
+                    if {_scores::%{_candidate}%} > {_bookBest}:
+                        set {_bookBest} to {_scores::%{_candidate}%}
+                        set {_move} to {_candidate}
+
+    # Run the lightweight five-ply check only when the line has left the
+    # opening book, or when the bot has a clear material advantage.
+    # A book continuation remains the default while the position is equal
+    # or worse. /hcb search off disables this; /selfplay ... fast also skips it for the fast side.
+    set {_deep} to false
+    set {_searchReason} to "heuristic"
+    set {_advantage} to false
+    if {_state} is "Winning":
+        set {_advantage} to true
+
+    if {_bookFound} is false:
+        set {_deep} to true
+        set {_searchReason} to "off-book"
+    else if {_advantage} is true:
+        set {_deep} to true
+        set {_searchReason} to "material edge"
+    else:
+        set {_searchReason} to "opening book"
+
+    if {chess::searchOff} is set:
+        set {_deep} to false
+        if {_bookFound} is true:
+            set {_searchReason} to "opening book (search off)"
+        else:
+            set {_searchReason} to "heuristic (search off)"
+    if {chess::fast} is set:
+        set {_deep} to false
+        set {_searchReason} to "fast mode"
+    if {_best} >= 100000:
+        set {_deep} to false
+        set {_searchReason} to "forced mate"
+
+    set {_searchScore} to "n/a"
+    if {_deep} is true:
+        set {_top} to -999999999
+        set {_topmm} to -20000
+        loop {_scores::*}:
+            set {_cand} to loop-index
+            set {_rule} to loop-value
+            wait 1 tick
+            if {chess::gen} is not {_gen}:
+                stop
+            if {chess::bot} is not {_me}:
+                stop
+            set {_compatCond2} to false
+            if {_state} is "Winning":
+                if {_nonRepeat} is true:
+                    set {_compatCond2} to true
+            if {_compatCond2} is true:
+                if {_reps::%{_cand}%} > 0:
+                    continue
+            set {_mm} to chess_rootValue({_cand}, {_enemy})
+            # plies 2-5, one section per tick, board restored before each wait
+            if abs({_mm}) < 9000:
+                set {_floor} to {_topmm} - 5
+                set {_c1} to chess_code({_cand})
+                set {_p1} to chess_at({_c1}, 1)
+                set {_t1} to chess_at({_c1}, 2)
+                set {_beta2} to {_mm} - {_floor}
+                set {_best2} to -1000
+                set {chess::sep} to chess_epNow()
+                chess_do({_c1}, {_p1}, {_t1})
+                set {_sep1} to {chess::sep}
+                set {_m2::*} to chess_moves({_enemy})
+                chess_undo({_c1}, {_p1}, {_t1})
+                set {_any2} to false
+                loop {_m2::*}:
+                    if {_best2} < {_beta2}:
+                        set {_c2} to loop-value-2
+                        chess_do({_c1}, {_p1}, {_t1})
+                        set {chess::sep} to {_sep1}
+                        set {_p2} to chess_at({_c2}, 1)
+                        set {_t2} to chess_at({_c2}, 2)
+                        set {_g2} to chess_gainOf({_c2})
+                        chess_do({_c2}, {_p2}, {_t2})
+                        set {_sep2} to {chess::sep}
+                        set {_legal2} to false
+                        if chess_inCheck({_enemy}) is false:
+                            set {_legal2} to true
+                            set {_m3::*} to chess_moves({_me})
+                        chess_undo({_c2}, {_p2}, {_t2})
+                        chess_undo({_c1}, {_p1}, {_t1})
+                        if {_legal2} is true:
+                            set {_any2} to true
+                            set {_beta3} to {_g2} - {_best2}
+                            set {_best3} to -1000
+                            set {_any3} to false
+                            set {_check3} to false
+                            loop {_m3::*}:
+                                if {_best3} < {_beta3}:
+                                    wait 1 tick
+                                    if {chess::gen} is not {_gen}:
+                                        stop
+                                    if {chess::bot} is not {_me}:
+                                        stop
+                                    set {_c3} to loop-value-3
+                                    chess_do({_c1}, {_p1}, {_t1})
+                                    set {chess::sep} to {_sep1}
+                                    chess_do({_c2}, {_p2}, {_t2})
+                                    set {chess::sep} to {_sep2}
+                                    set {_p3} to chess_at({_c3}, 1)
+                                    set {_t3} to chess_at({_c3}, 2)
+                                    set {_g3} to chess_gainOf({_c3})
+                                    chess_do({_c3}, {_p3}, {_t3})
+                                    if chess_inCheck({_me}) is false:
+                                        set {_any3} to true
+                                        set {_v3} to {_g3} - chess_full({_enemy}, 2, {_g3} - {_beta3}, {_g3} - {_best3})
+                                        if {_v3} > {_best3}:
+                                            set {_best3} to {_v3}
+                                    chess_undo({_c3}, {_p3}, {_t3})
+                                    chess_undo({_c2}, {_p2}, {_t2})
+                                    chess_undo({_c1}, {_p1}, {_t1})
+                            if {_any3} is false:
+                                chess_do({_c1}, {_p1}, {_t1})
+                                chess_do({_c2}, {_p2}, {_t2})
+                                if chess_inCheck({_me}) is false:
+                                    set {_best3} to 0
+                                chess_undo({_c2}, {_p2}, {_t2})
+                                chess_undo({_c1}, {_p1}, {_t1})
+                            set {_v2} to {_g2} - {_best3}
+                            if {_v2} > {_best2}:
+                                set {_best2} to {_v2}
+                if {_any2} is false:
+                    set {_best2} to 0
+                subtract {_best2} from {_mm}
+                send "HCB searched %{_cand}%: %{_mm}%" to console
+            if {_reps::%{_cand}%} is 0:
+                if {_mm} > {_topmm}:
+                    set {_topmm} to {_mm}
+            set {_mms::%{_cand}%} to {_mm}
+            # Material/tactical result is the primary score; the original
+            # intuition score breaks ties instead of being discarded.
+            set {_total} to {_mm} * 1000 + {_rule} + {_posw::%{_cand}%} * 200
+            # Repetition must also affect the search score, not just its tie-breaker.
+            if {_reps::%{_cand}%} > 0:
+                if {_state} is "Winning":
+                    subtract 10000000 from {_total}
+                else if {_state} is "Equal":
+                    subtract 1000000 from {_total}
+                    if {_reps::%{_cand}%} >= 2:
+                        subtract 10000000 from {_total}
+                else:
+                    subtract 100000 from {_total}
+                    if {_reps::%{_cand}%} >= 2:
+                        subtract 1000000 from {_total}
+            if {_total} > {_top}:
+                set {_top} to {_total}
+                set {_move} to {_cand}
+                set {_best} to {_rule}
+                set {_searchScore} to {_mm}
+
+    # Keep the original heuristic fallback only outside the book.
+    if {_bookFound} is false:
+        if {_deep} is false:
+            if {_best} <= 0:
+                loop {_fresh::*}:
+                    if {_posw::%loop-value%} >= 0:
+                        if {_reps::%loop-value%} is 0:
+                            add loop-value to {_pool::*}
+                if size of {_pool::*} > 0:
+                    set {_move} to random element out of {_pool::*}
+
+    set {_part::*} to {_move} split at " "
+    set {chess::botlast} to {_part::2}
+    send "HorangeChessBot (%{_state}%, %{_phase}%, %{_searchReason}%): %{_move}% | 5-ply: %{_searchScore}%" to console
+    if {chess::player} is set:
+        send "HorangeChessBot (%{_state}%, %{_phase}%, %{_searchReason}%): %{_move}% | 5-ply: %{_searchScore}%" to {chess::player}
+    set {chess::lastKey} to "%{_key}%.%{_part::1}%%{_part::2}%"
+    set {chess::lastTags} to {_tagmap::%{_move}%}
+    set {chess::lastDiff} to {_diff}
+    set {chess::side::%{_me}%::key} to {chess::lastKey}
+    set {chess::side::%{_me}%::tags} to {chess::lastTags}
+    set {chess::side::%{_me}%::diff} to {_diff}
+    set {chess::side::%{_me}%::move} to {_move}
+    set {chess::botMoving} to true
+    execute console command "move %{_move}%"
+    delete {chess::botMoving}
+    if {chess::player} is set:
+        make {chess::player} execute command "/board"
+
+function chess_book() :: texts:
+    add "e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f1e1 b7b5 a4b3 d7d6 c2c3 e8g8 h2h3 c6a5 b3c2 c7c5 d2d4 d8c7 b1d2 c5d4" to {_b::*}
+    add "e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 c2c3 g8f6 d2d3 d7d6 e1g1 e8g8 f1e1 a7a6 c4b3 c5a7 h2h3 h7h6 b1d2 f8e8 d2f1 c8e6 f1g3 d8d7" to {_b::*}
+    add "e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6 f1e2 e7e5 d4b3 f8e7 e1g1 e8g8 c1e3 c8e6 d1d2 b8d7 a2a4 a8c8 a4a5 d8c7" to {_b::*}
+    add "e2e4 e7e6 d2d4 d7d5 b1c3 g8f6 c1g5 f8e7 e4e5 f6d7 g5e7 d8e7 f2f4 e8g8 g1f3 c7c5 d1d2 b8c6 e1c1 c5c4" to {_b::*}
+    add "e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5 e4g3 f5g6 h2h4 h7h6 g1f3 b8d7 h4h5 g6h7 f1d3 h7d3 d1d3 e7e6 c1f4 g8f6 e1c1 f8e7" to {_b::*}
+    add "d2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c1g5 f8e7 e2e3 e8g8 g1f3 h7h6 g5h4 b7b6 c4d5 f6d5 h4e7 d8e7 c3d5 e6d5 a1c1 c8e6" to {_b::*}
+    add "d2d4 g8f6 c2c4 g7g6 b1c3 f8g7 e2e4 d7d6 g1f3 e8g8 f1e2 e7e5 e1g1 b8c6 d4d5 c6e7 f3e1 f6d7 e1d3 f7f5 c1d2 d7f6 f2f3 f5f4" to {_b::*}
+    add "d2d4 d7d5 c2c4 c7c6 g1f3 g8f6 b1c3 d5c4 a2a4 c8f5 e2e3 e7e6 f1c4 f8b4 e1g1 e8g8" to {_b::*}
+    add "d2d4 g8f6 c2c4 e7e6 b1c3 f8b4 e2e3 e8g8 f1d3 d7d5 g1f3 c7c5 e1g1 b8c6 a2a3 b4c3 b2c3 d5c4 d3c4 d8c7" to {_b::*}
+    add "e2e4 e7e5 g1f3 g8f6 f3e5 d7d6 e5f3 f6e4 d2d4 d6d5 f1d3 b8c6 e1g1 f8e7 c2c4 c6b4" to {_b::*}
+    add "e2e4 d7d5 e4d5 d8d5 b1c3 d5a5 d2d4 g8f6 g1f3 c7c6 f1c4 c8f5 c1d2 e7e6" to {_b::*}
+    add "e2e4 d7d6 d2d4 g8f6 b1c3 g7g6 g1f3 f8g7 f1e2 e8g8 e1g1 c7c6" to {_b::*}
+    add "c2c4 e7e5 b1c3 g8f6 g1f3 b8c6 g2g3 d7d5 c4d5 f6d5 f1g2 d5b6 e1g1 f8e7" to {_b::*}
+    add "g1f3 d7d5 g2g3 g8f6 f1g2 e7e6 e1g1 f8e7 d2d3 e8g8 b1d2 c7c5" to {_b::*}
+    return {_b::*}
+
+function chess_isStart() :: boolean:
+    set {_s} to ""
+    loop integers between 1 and 8:
+        set {_r} to loop-value-1
+        loop integers between 1 and 8:
+            set {_f} to loop-value-2
+            set {_s} to "%{_s}%%{chess_sq::%{_f}%::%{_r}%}%"
+    if {_s} is "RNBQKBNRPPPPPPPP................................pppppppprnbqkbnr":
+        if {chess::turn} is "w":
+            return true
+    return false
+
+function chess_printPGN(result: text):
+    set {chess::result} to {_result}
+    chess_learn({_result})
+    if {chess::pgn} is set:
+        chess_saveGame({_result})
+    if {chess::selfplay} is set:
+        if {_result} is not "*":
+            if {chess::selfLeg} is 1:
+                set {chess::selfLeg} to 2
+                chess_nextGame()
+            else:
+                subtract 1 from {chess::selfplay}
+                if {chess::selfplay} > 0:
+                    add 1 to {chess::selfSet}
+                    set {chess::selfLeg} to 1
+                    chess_nextGame()
+                else:
+                    delete {chess::selfplay}
+                    delete {chess::selfSet}
+                    delete {chess::selfLeg}
+                    delete {chess::selfTotal}
+                    delete {chess::bot}
+                    delete {chess::fast}
+                    broadcast "Self-play finished."
+    set {_who} to "No winner (stopped early)"
+    if {_result} is "1-0":
+        set {_who} to "White won"
+    if {_result} is "0-1":
+        set {_who} to "Black won"
+    if {_result} is "1/2-1/2":
+        set {_who} to "Draw"
+    broadcast "%{chess::pgn}% %{_result}%"
+    broadcast {_who}
+
+# ==========================================
+# Lightweight five-ply tactical evaluation
+# ==========================================
+
+function chess_file(letter: text) :: number:
+    set {_files::*} to "a", "b", "c", "d", "e", "f", "g" and "h"
+    loop {_files::*}:
+        if loop-value is {_letter}:
+            return loop-index parsed as integer
+    return 0
+
+# Value of one of the bot's moves after looking two plies further
+function chess_rootValue(name: text, enemy: text) :: number:
+    # Evaluate a candidate as: material won by our move - the opponent's
+    # best legal immediate capture. The candidate is applied temporarily,
+    # legal replies are checked, and every changed field is then restored.
+    set {_part::*} to {_name} split at " "
+    if size of {_part::*} is not 2:
+        return -10000
+
+    set {_from} to {_part::1}
+    set {_to} to {_part::2}
+    set {_ff} to chess_file(first character of {_from})
+    set {_tf} to chess_file(first character of {_to})
+    set {_fr} to last character of {_from} parsed as integer
+    set {_tr} to last character of {_to} parsed as integer
+    set {_compatCond3} to false
+    if {_ff} < 1:
+        set {_compatCond3} to true
+    if {_ff} > 8:
+        set {_compatCond3} to true
+    if {_tf} < 1:
+        set {_compatCond3} to true
+    if {_tf} > 8:
+        set {_compatCond3} to true
+    if {_compatCond3} is true:
+        return -10000
+    set {_compatCond4} to false
+    if {_fr} < 1:
+        set {_compatCond4} to true
+    if {_fr} > 8:
+        set {_compatCond4} to true
+    if {_tr} < 1:
+        set {_compatCond4} to true
+    if {_tr} > 8:
+        set {_compatCond4} to true
+    if {_compatCond4} is true:
+        return -10000
+
+    set {_pc} to {chess_sq::%{_ff}%::%{_fr}%}
+    set {_old} to {chess_sq::%{_tf}%::%{_tr}%}
+    if {_pc} is not set:
+        return -10000
+
+    set {_savedTurn} to {chess::turn}
+    set {_savedEP} to {chess::ep}
+    set {_savedCastle} to {chess::castle}
+    set {_gain} to chess_val({_old})
+    set {_new} to {_pc}
+    set {_epMove} to false
+    set {_rookFrom} to 0
+    set {_rookTo} to 0
+
+    # En passant capture.
+    if {_pc} is "P" or "p":
+        if {_ff} is not {_tf}:
+            if {_old} is ".":
+                set {_epMove} to true
+                set {_victim} to {chess_sq::%{_tf}%::%{_fr}%}
+                set {chess_sq::%{_tf}%::%{_fr}%} to "."
+                set {_gain} to 1
+        # Queen promotion, matching the bot's automatic promotion choice.
+        if {_tr} is 1 or 8:
+            if {_pc} is "P":
+                set {_new} to "Q"
+            else:
+                set {_new} to "q"
+            add 8 to {_gain}
+
+    # Castling: move the rook on the temporary board as well.
+    if {_pc} is "K" or "k":
+        if {_tf} - {_ff} is 2:
+            set {_rookFrom} to 8
+            set {_rookTo} to 6
+        else if {_tf} - {_ff} is -2:
+            set {_rookFrom} to 1
+            set {_rookTo} to 4
+        if {_rookFrom} > 0:
+            set {_rookPiece} to {chess_sq::%{_rookFrom}%::%{_fr}%}
+            set {chess_sq::%{_rookTo}%::%{_fr}%} to {_rookPiece}
+            set {chess_sq::%{_rookFrom}%::%{_fr}%} to "."
+
+    set {chess_sq::%{_ff}%::%{_fr}%} to "."
+    set {chess_sq::%{_tf}%::%{_tr}%} to {_new}
+
+    # The opponent may capture en passant after a double pawn push.
+    set {chess::turn} to {_enemy}
+    set {chess::ep} to "-"
+    if {_pc} is "P" or "p":
+        if abs({_tr} - {_fr}) is 2:
+            set {_epRank} to ({_tr} + {_fr}) / 2
+            set {_files::*} to "a", "b", "c", "d", "e", "f", "g" and "h"
+            set {chess::ep} to "%{_files::%{_ff}%}%%{_epRank}%"
+
+    # If our move captured a rook on its home square, remove that side's
+    # castling right for the temporary reply position.
+    set {_rights} to {chess::castle}
+    # Moving a king or home rook also removes its castling rights.
+    if {_pc} is "K":
+        replace all "K" in {_rights} with ""
+        replace all "Q" in {_rights} with ""
+    else if {_pc} is "k":
+        replace all "k" in {_rights} with ""
+        replace all "q" in {_rights} with ""
+    else if {_pc} is "R":
+        if {_fr} is 1:
+            if {_ff} is 1:
+                replace all "Q" in {_rights} with ""
+            if {_ff} is 8:
+                replace all "K" in {_rights} with ""
+    else if {_pc} is "r":
+        if {_fr} is 8:
+            if {_ff} is 1:
+                replace all "q" in {_rights} with ""
+            if {_ff} is 8:
+                replace all "k" in {_rights} with ""
+    if {_old} is "R":
+        set {_compatCond5} to false
+        if {_tf} is 1:
+            if {_tr} is 1:
+                set {_compatCond5} to true
+        set {_compatCond6} to false
+        if {_tf} is 8:
+            if {_tr} is 1:
+                set {_compatCond6} to true
+        if {_compatCond5} is true:
+            replace all "Q" in {_rights} with ""
+        else if {_compatCond6} is true:
+            replace all "K" in {_rights} with ""
+    else if {_old} is "r":
+        set {_compatCond7} to false
+        if {_tf} is 1:
+            if {_tr} is 8:
+                set {_compatCond7} to true
+        set {_compatCond8} to false
+        if {_tf} is 8:
+            if {_tr} is 8:
+                set {_compatCond8} to true
+        if {_compatCond7} is true:
+            replace all "q" in {_rights} with ""
+        else if {_compatCond8} is true:
+            replace all "k" in {_rights} with ""
+    if {_rights} is "":
+        set {_rights} to "-"
+    set {chess::castle} to {_rights}
+
+    set {_reply} to 0
+    set {_score} to {_gain} - {_reply}
+
+    # Checkmate is decisive and must outrank material heuristics.
+    set {_check} to chess_inCheck({_enemy})
+    if chess_hasMove() is false:
+        if {_check} is true:
+            set {_score} to 10000
+        else:
+            # A stalemate is a draw, not a successful material grab.
+            set {_score} to -10000
+    else:
+        if {_check} is true:
+            add 0.01 to {_score}
+        # In a bare-king endgame, prefer confinement and king support
+        # over endless queen checks. Do not apply to other endgames.
+        set {_enemyPieces} to 0
+        set {_heavy} to 0
+        set {_kf} to 0
+        set {_kr} to 0
+        set {_mf} to 0
+        set {_mr} to 0
+        set {_me} to "w"
+        if {_enemy} is "w":
+            set {_me} to "b"
+        loop integers between 1 and 8:
+            set {_f} to loop-value-1
+            loop integers between 1 and 8:
+                set {_r} to loop-value-2
+                set {_p} to {chess_sq::%{_f}%::%{_r}%}
+                if chess_own({_p}, {_enemy}) is true:
+                    if chess_val({_p}) is 100:
+                        set {_kf} to {_f}
+                        set {_kr} to {_r}
+                    else:
+                        add 1 to {_enemyPieces}
+                else if chess_own({_p}, {_me}) is true:
+                    if chess_val({_p}) is 100:
+                        set {_mf} to {_f}
+                        set {_mr} to {_r}
+                    if {_p} is "Q" or "q" or "R" or "r":
+                        add 1 to {_heavy}
+        if {_enemyPieces} is 0:
+            if {_heavy} > 0:
+                if {_kf} > 0:
+                    if {_mf} > 0:
+                        set {_edge} to abs(2 * {_kf} - 9) + abs(2 * {_kr} - 9)
+                        set {_dist} to abs({_kf} - {_mf}) + abs({_kr} - {_mr})
+                        set {_escapes} to 0
+                        loop integers between -1 and 1:
+                            set {_x} to {_kf} + loop-value-1
+                            loop integers between -1 and 1:
+                                set {_y} to {_kr} + loop-value-2
+                                if {_x} >= 1:
+                                    if {_x} <= 8:
+                                        if {_y} >= 1:
+                                            if {_y} <= 8:
+                                                if chess_legal({_kf}, {_kr}, {_x}, {_y}) is true:
+                                                    add 1 to {_escapes}
+                        # Small positional terms: material and mate still dominate.
+                        add ({_edge} - {_dist} - 2 * {_escapes}) * 0.1 to {_score}
+
+    # Restore every temporary board/state change before returning.
+    set {chess_sq::%{_ff}%::%{_fr}%} to {_pc}
+    set {chess_sq::%{_tf}%::%{_tr}%} to {_old}
+    if {_epMove} is true:
+        set {chess_sq::%{_tf}%::%{_fr}%} to {_victim}
+    if {_rookFrom} > 0:
+        set {chess_sq::%{_rookFrom}%::%{_fr}%} to {_rookPiece}
+        set {chess_sq::%{_rookTo}%::%{_fr}%} to "."
+
+    set {chess::turn} to {_savedTurn}
+    set {chess::ep} to {_savedEP}
+    set {chess::castle} to {_savedCastle}
+    return {_score}
+
+# Plies 4-5, every move. Returns the net material "side" can win.
+function chess_full(side: text, depth: number, alpha: number, beta: number) :: number:
+    set {_other} to "b"
+    if {_side} is "b":
+        set {_other} to "w"
+    set {_best} to -1000
+    set {_legal} to false
+    set {_sep} to {chess::sep}
+    set {_moves::*} to chess_moves({_side})
+    loop {_moves::*}:
+        set {_c} to loop-value
+        set {_p} to chess_at({_c}, 1)
+        set {_t} to chess_at({_c}, 2)
+        set {_v} to chess_gainOf({_c})
+        set {chess::sep} to {_sep}
+        chess_do({_c}, {_p}, {_t})
+        if chess_inCheck({_side}) is false:
+            set {_legal} to true
+            if {_depth} <= 1:
+                if {_v} > 0:
+                    set {_tf} to mod(floor({_c} / 10), 10)
+                    set {_tr} to mod({_c}, 10)
+                    subtract chess_loss({_tf}, {_tr}, {_side}) from {_v}
+            else:
+                subtract chess_full({_other}, {_depth} - 1, {_v} - {_beta}, {_v} - {_alpha}) from {_v}
+            if {_v} > {_best}:
+                set {_best} to {_v}
+            if {_v} > {_alpha}:
+                set {_alpha} to {_v}
+        chess_undo({_c}, {_p}, {_t})
+        if {_alpha} >= {_beta}:
+            exit 1 loop
+    set {chess::sep} to {_sep}
+    if {_legal} is false:
+        if chess_inCheck({_side}) is false:
+            return 0
+    return {_best}
+
+# Move codes are fromFile fromRank toFile toRank
+function chess_code(name: text) :: number:
+    set {_n::*} to {_name} split at " "
+    set {_a} to {_n::1}
+    set {_b} to {_n::2}
+    set {_ar} to last character of {_a} parsed as integer
+    set {_br} to last character of {_b} parsed as integer
+    return chess_file(first character of {_a}) * 1000 + {_ar} * 100 + chess_file(first character of {_b}) * 10 + {_br}
+
+# which: 1 = piece on the start square, 2 = on the target
+function chess_at(c: number, which: number) :: text:
+    if {_which} is 1:
+        set {_f} to floor({_c} / 1000)
+        set {_r} to mod(floor({_c} / 100), 10)
+    else:
+        set {_f} to mod(floor({_c} / 10), 10)
+        set {_r} to mod({_c}, 10)
+    return {chess_sq::%{_f}%::%{_r}%}
+
+function chess_gainOf(c: number) :: number:
+    set {_p} to chess_at({_c}, 1)
+    set {_g} to chess_val(chess_at({_c}, 2))
+    set {_tr} to mod({_c}, 10)
+    if {_p} is "P" or "p":
+        if mod({_c}, 100) - {_tr} is not floor({_c} / 1000) * 10:
+            if chess_at({_c}, 2) is ".":
+                set {_g} to 1
+        if {_tr} is 1 or 8:
+            add 8 to {_g}
+    return {_g}
+
+function chess_epNow() :: number:
+    if {chess::ep} is not set:
+        return 0
+    if {chess::ep} is "-":
+        return 0
+    set {_e} to {chess::ep}
+    set {_r} to last character of {_e} parsed as integer
+    return chess_file(first character of {_e}) * 10 + {_r}
+
+function chess_do(c: number, p: text, t: text):
+    set {_ff} to floor({_c} / 1000)
+    set {_fr} to mod(floor({_c} / 100), 10)
+    set {_tf} to mod(floor({_c} / 10), 10)
+    set {_tr} to mod({_c}, 10)
+    set {_new} to {_p}
+    set {chess::sep} to 0
+    if {_p} is "P" or "p":
+        if {_ff} is not {_tf}:
+            if {_t} is ".":
+                set {chess_sq::%{_tf}%::%{_fr}%} to "."
+        if abs({_tr} - {_fr}) is 2:
+            set {chess::sep} to {_ff} * 10 + ({_fr} + {_tr}) / 2
+        if {_tr} is 1 or 8:
+            set {_new} to "Q"
+            if {_p} is "p":
+                set {_new} to "q"
+    if {_p} is "K" or "k":
+        if {_tf} - {_ff} is 2:
+            set {chess_sq::6::%{_fr}%} to {chess_sq::8::%{_fr}%}
+            set {chess_sq::8::%{_fr}%} to "."
+        if {_tf} - {_ff} is -2:
+            set {chess_sq::4::%{_fr}%} to {chess_sq::1::%{_fr}%}
+            set {chess_sq::1::%{_fr}%} to "."
+    set {chess_sq::%{_ff}%::%{_fr}%} to "."
+    set {chess_sq::%{_tf}%::%{_tr}%} to {_new}
+
+function chess_undo(c: number, p: text, t: text):
+    set {_ff} to floor({_c} / 1000)
+    set {_fr} to mod(floor({_c} / 100), 10)
+    set {_tf} to mod(floor({_c} / 10), 10)
+    set {_tr} to mod({_c}, 10)
+    set {chess_sq::%{_ff}%::%{_fr}%} to {_p}
+    set {chess_sq::%{_tf}%::%{_tr}%} to {_t}
+    if {_p} is "P" or "p":
+        if {_ff} is not {_tf}:
+            if {_t} is ".":
+                set {_victim} to "p"
+                if {_p} is "p":
+                    set {_victim} to "P"
+                set {chess_sq::%{_tf}%::%{_fr}%} to {_victim}
+    if {_p} is "K" or "k":
+        if {_tf} - {_ff} is 2:
+            set {chess_sq::8::%{_fr}%} to {chess_sq::6::%{_fr}%}
+            set {chess_sq::6::%{_fr}%} to "."
+        if {_tf} - {_ff} is -2:
+            set {chess_sq::1::%{_fr}%} to {chess_sq::4::%{_fr}%}
+            set {chess_sq::4::%{_fr}%} to "."
+
+# chess_gen plus en passant and castling
+function chess_moves(side: text) :: numbers:
+    set {_m::*} to chess_gen({_side})
+    set {_home} to 1
+    set {_enemy} to "b"
+    set {_k} to "K"
+    set {_rook} to "R"
+    set {_pawn} to "P"
+    set {_dir} to 1
+    set {_ks} to "K"
+    set {_qs} to "Q"
+    if {_side} is "b":
+        set {_home} to 8
+        set {_enemy} to "w"
+        set {_k} to "k"
+        set {_rook} to "r"
+        set {_pawn} to "p"
+        set {_dir} to -1
+        set {_ks} to "k"
+        set {_qs} to "q"
+    if {chess::sep} > 0:
+        set {_ef} to floor({chess::sep} / 10)
+        set {_er} to mod({chess::sep}, 10)
+        set {_pr} to {_er} - {_dir}
+        loop -1 and 1:
+            set {_x} to {_ef} + loop-value
+            if {chess_sq::%{_x}%::%{_pr}%} is {_pawn}:
+                add {_x} * 1000 + {_pr} * 100 + {_ef} * 10 + {_er} to {_m::*}
+    if {chess_sq::5::%{_home}%} is {_k}:
+        if chess_attacked(5, {_home}, {_enemy}) is false:
+            if {chess::castle} contains {_ks}:
+                if {chess_sq::8::%{_home}%} is {_rook}:
+                    if {chess_sq::6::%{_home}%} is ".":
+                        if {chess_sq::7::%{_home}%} is ".":
+                            if chess_attacked(6, {_home}, {_enemy}) is false:
+                                add 5000 + {_home} * 100 + 70 + {_home} to {_m::*}
+            if {chess::castle} contains {_qs}:
+                if {chess_sq::1::%{_home}%} is {_rook}:
+                    if {chess_sq::2::%{_home}%} is ".":
+                        if {chess_sq::3::%{_home}%} is ".":
+                            if {chess_sq::4::%{_home}%} is ".":
+                                if chess_attacked(4, {_home}, {_enemy}) is false:
+                                    add 5000 + {_home} * 100 + 30 + {_home} to {_m::*}
+    return {_m::*}
+
+# Quick move list, captures first (no castling or en passant)
+function chess_gen(side: text) :: numbers:
+    set {_other} to "b"
+    set {_dir} to 1
+    set {_start} to 2
+    if {_side} is "b":
+        set {_other} to "w"
+        set {_dir} to -1
+        set {_start} to 7
+    loop integers between 1 and 8:
+        set {_f} to loop-value-1
+        loop integers between 1 and 8:
+            set {_r} to loop-value-2
+            set {_pc} to {chess_sq::%{_f}%::%{_r}%}
+            if chess_own({_pc}, {_side}) is true:
+                set {_base} to {_f} * 1000 + {_r} * 100
+                if {_pc} is "P" or "p":
+                    set {_y} to {_r} + {_dir}
+                    if {chess_sq::%{_f}%::%{_y}%} is ".":
+                        add {_base} + {_f} * 10 + {_y} to {_quiet::*}
+                        if {_r} is {_start}:
+                            set {_yy} to {_y} + {_dir}
+                            if {chess_sq::%{_f}%::%{_yy}%} is ".":
+                                add {_base} + {_f} * 10 + {_yy} to {_quiet::*}
+                    loop -1 and 1:
+                        set {_x} to {_f} + loop-value-3
+                        if chess_own({chess_sq::%{_x}%::%{_y}%}, {_other}) is true:
+                            add {_base} + {_x} * 10 + {_y} to {_caps::*}
+                else if {_pc} is "N" or "n":
+                    loop integers between -2 and 2:
+                        set {_dx} to loop-value-3
+                        loop integers between -2 and 2:
+                            set {_dy} to loop-value-4
+                            if abs({_dx}) + abs({_dy}) is 3:
+                                set {_x} to {_f} + {_dx}
+                                set {_y} to {_r} + {_dy}
+                                set {_t} to {chess_sq::%{_x}%::%{_y}%}
+                                if {_t} is ".":
+                                    add {_base} + {_x} * 10 + {_y} to {_quiet::*}
+                                else if chess_own({_t}, {_other}) is true:
+                                    add {_base} + {_x} * 10 + {_y} to {_caps::*}
+                else:
+                    loop integers between -1 and 1:
+                        set {_dx} to loop-value-3
+                        loop integers between -1 and 1:
+                            set {_dy} to loop-value-4
+                            set {_sum} to abs({_dx}) + abs({_dy})
+                            set {_ok} to true
+                            if {_sum} is 0:
+                                set {_ok} to false
+                            if {_pc} is "R" or "r":
+                                if {_sum} is 2:
+                                    set {_ok} to false
+                            if {_pc} is "B" or "b":
+                                if {_sum} is 1:
+                                    set {_ok} to false
+                            if {_ok} is true:
+                                set {_x} to {_f}
+                                set {_y} to {_r}
+                                loop 7 times:
+                                    add {_dx} to {_x}
+                                    add {_dy} to {_y}
+                                    set {_t} to {chess_sq::%{_x}%::%{_y}%}
+                                    if {_t} is not set:
+                                        exit 1 loop
+                                    if {_t} is ".":
+                                        add {_base} + {_x} * 10 + {_y} to {_quiet::*}
+                                    else:
+                                        if chess_own({_t}, {_other}) is true:
+                                            add {_base} + {_x} * 10 + {_y} to {_caps::*}
+                                        exit 1 loop
+                                    if {_pc} is "K" or "k":
+                                        exit 1 loop
+    loop {_quiet::*}:
+        add loop-value to {_caps::*}
+    return {_caps::*}
+
+# ==========================================
+# Learning (needs skript-yaml)
+# ==========================================
+
+on load:
+    load yaml "plugins/Skript/horange-memory.yml" as "horange"
+    load yaml "plugins/Skript/horange-games.yml" as "horangegames"
+
+command /learning [<text>]:
+    trigger:
+        if arg-1 is "on":
+            delete {chess::learnOff}
+        else if arg-1 is "off":
+            set {chess::learnOff} to true
+        else if arg-1 is "reset":
+            delete yaml value "pos" in "horange"
+            delete yaml value "tags" in "horange"
+            save yaml "horange"
+            send "Memory wiped."
+            stop
+        set {_pos::*} to yaml node keys "pos" from "horange"
+        set {_tags::*} to yaml node keys "tags" from "horange"
+        if {chess::learnOff} is set:
+            send "Learning is off. Positions: %size of {_pos::*}%, habits: %size of {_tags::*}%"
+        else:
+            send "Learning is on. Positions: %size of {_pos::*}%, habits: %size of {_tags::*}%"
+
+# Your own feedback on the bot's last move
+command /teach <text>:
+    trigger:
+        if {chess::lastKey} is not set:
+            send "The bot hasn't moved yet."
+            stop
+        if arg-1 is "good":
+            chess_feedback(3, 0.5)
+        else if arg-1 is "bad":
+            chess_feedback(-3, -0.5)
+        else:
+            send "Use /teach good or /teach bad."
+            stop
+        send "Got it."
+
+function chess_letter(p: text) :: text:
+    if {_p} is "P" or "p":
+        return "P"
+    if {_p} is "N" or "n":
+        return "N"
+    if {_p} is "B" or "b":
+        return "B"
+    if {_p} is "R" or "r":
+        return "R"
+    if {_p} is "Q" or "q":
+        return "Q"
+    return "K"
+
+# Repetition identity: board, side, castling rights and legal en passant.
+# Keep chess_key() unchanged because it is also used by the learning memory.
+function chess_positionKey() :: text:
+    set {_epKey} to "-"
+    if {chess::ep} is set:
+        if {chess::ep} is not "-":
+            set {_ep} to {chess::ep}
+            set {_ef} to chess_file(first character of {_ep})
+            set {_er} to last character of {_ep} parsed as integer
+            set {_sr} to {_er} - 1
+            set {_pawn} to "P"
+            if {chess::turn} is "b":
+                set {_sr} to {_er} + 1
+                set {_pawn} to "p"
+            loop integers between -1 and 1:
+                if loop-value is not 0:
+                    set {_sf} to {_ef} + loop-value
+                    set {_compatCond9} to false
+                    if {_sf} >= 1:
+                        if {_sf} <= 8:
+                            if {_sr} >= 1:
+                                if {_sr} <= 8:
+                                    set {_compatCond9} to true
+                    if {_compatCond9} is true:
+                        if {chess_sq::%{_sf}%::%{_sr}%} is {_pawn}:
+                            if chess_legal({_sf}, {_sr}, {_ef}, {_er}) is true:
+                                set {_epKey} to {_ep}
+    return "%chess_key()% %{chess::castle}% %{_epKey}%"
+
+# Temporarily apply a legal candidate to calculate its exact repetition count.
+# Restore every changed square and state field before returning.
+function chess_nextOccurrences(ff: number, fr: number, tf: number, tr: number, enemy: text) :: number:
+    set {_pc} to {chess_sq::%{_ff}%::%{_fr}%}
+    set {_old} to {chess_sq::%{_tf}%::%{_tr}%}
+    set {_turn} to {chess::turn}
+    set {_ep} to {chess::ep}
+    set {_castle} to {chess::castle}
+    set {_rights} to {_castle}
+    set {_files::*} to "a", "b", "c", "d", "e", "f", "g" and "h"
+    set {_new} to {_pc}
+    set {_epCapture} to false
+    set {_rookFrom} to 0
+    set {_rookTo} to 0
+    if {_pc} is "P" or "p":
+        set {_compatCond10} to false
+        if {_ff} is not {_tf}:
+            if {_old} is ".":
+                set {_compatCond10} to true
+        if {_compatCond10} is true:
+            set {_epCapture} to true
+            set {_victim} to {chess_sq::%{_tf}%::%{_fr}%}
+            set {chess_sq::%{_tf}%::%{_fr}%} to "."
+        if {_tr} is 1 or 8:
+            set {_new} to "Q"
+            if {_pc} is "p":
+                set {_new} to "q"
+    if {_pc} is "K":
+        replace all "K" in {_rights} with ""
+        replace all "Q" in {_rights} with ""
+    if {_pc} is "k":
+        replace all "k" in {_rights} with ""
+        replace all "q" in {_rights} with ""
+    loop "a1", "h1", "a8" and "h8":
+        set {_corner} to loop-value
+        set {_from} to "%{_files::%{_ff}%}%%{_fr}%"
+        set {_to} to "%{_files::%{_tf}%}%%{_tr}%"
+        set {_compatCond11} to false
+        if {_from} is {_corner}:
+            set {_compatCond11} to true
+        if {_to} is {_corner}:
+            set {_compatCond11} to true
+        if {_compatCond11} is true:
+            if {_corner} is "a1":
+                replace all "Q" in {_rights} with ""
+            else if {_corner} is "h1":
+                replace all "K" in {_rights} with ""
+            else if {_corner} is "a8":
+                replace all "q" in {_rights} with ""
+            else:
+                replace all "k" in {_rights} with ""
+    if {_rights} is "":
+        set {_rights} to "-"
+    set {chess::castle} to {_rights}
+    set {chess::ep} to "-"
+    if {_pc} is "P" or "p":
+        if abs({_tr} - {_fr}) is 2:
+            set {_mid} to ({_tr} + {_fr}) / 2
+            set {chess::ep} to "%{_files::%{_ff}%}%%{_mid}%"
+    if {_pc} is "K" or "k":
+        if {_tf} - {_ff} is 2:
+            set {_rookFrom} to 8
+            set {_rookTo} to 6
+        else if {_tf} - {_ff} is -2:
+            set {_rookFrom} to 1
+            set {_rookTo} to 4
+        if {_rookFrom} > 0:
+            set {_rook} to {chess_sq::%{_rookFrom}%::%{_fr}%}
+            set {chess_sq::%{_rookFrom}%::%{_fr}%} to "."
+            set {chess_sq::%{_rookTo}%::%{_fr}%} to {_rook}
+    set {chess_sq::%{_ff}%::%{_fr}%} to "."
+    set {chess_sq::%{_tf}%::%{_tr}%} to {_new}
+    set {chess::turn} to {_enemy}
+    set {_key} to chess_positionKey()
+    set {_count} to 0
+    loop {chess::seen::*}:
+        if loop-value is {_key}:
+            add 1 to {_count}
+    set {chess_sq::%{_ff}%::%{_fr}%} to {_pc}
+    set {chess_sq::%{_tf}%::%{_tr}%} to {_old}
+    if {_epCapture} is true:
+        set {chess_sq::%{_tf}%::%{_fr}%} to {_victim}
+    if {_rookFrom} > 0:
+        set {chess_sq::%{_rookFrom}%::%{_fr}%} to {_rook}
+        set {chess_sq::%{_rookTo}%::%{_fr}%} to "."
+    set {chess::turn} to {_turn}
+    set {chess::ep} to {_ep}
+    set {chess::castle} to {_castle}
+    return {_count}
+
+function chess_key() :: text:
+    set {_s} to "%{chess::turn}%"
+    loop integers between 1 and 8:
+        set {_r} to loop-value-1
+        loop integers between 1 and 8:
+            set {_f} to loop-value-2
+            set {_c} to {chess_sq::%{_f}%::%{_r}%}
+            if {_c} is ".":
+                set {_c} to "_"
+            set {_s} to "%{_s}%%{_c}%"
+    return {_s}
+
+function chess_adjust(path: text, amount: number, limit: number):
+    set {_v} to yaml value {_path} from "horange"
+    if {_v} is not set:
+        set {_v} to 0
+    add {_amount} to {_v}
+    if {_v} > {_limit}:
+        set {_v} to {_limit}
+    if {_v} < 0 - {_limit}:
+        set {_v} to 0 - {_limit}
+    set yaml value {_path} from "horange" to {_v}
+
+# Feedback on the bot's last move and the habits behind it
+function chess_feedback(pos: number, habit: number):
+    if {chess::lastKey} is not set:
+        stop
+    chess_adjust("pos.%{chess::lastKey}%", {_pos}, 10)
+    set {_tags::*} to {chess::lastTags} split at " "
+    loop {_tags::*}:
+        chess_adjust("tags.%loop-value%", {_habit}, 3)
+    save yaml "horange"
+
+# End of game: the winner's moves get better, the loser's worse.
+# This also teaches it moves that beat it.
+function chess_learn(result: text):
+    if {chess::learnOff} is not set:
+        if {_result} is "1-0" or "0-1":
+            set {_winner} to "b"
+            if {_result} is "1-0":
+                set {_winner} to "w"
+            loop {chess::hkey::*}:
+                set {_i} to loop-index
+                set {_amount} to -1
+                if {chess::hside::%{_i}%} is {_winner}:
+                    set {_amount} to 1
+                chess_adjust("pos.%loop-value%", {_amount}, 10)
+                if {chess::htags::%{_i}%} is set:
+                    set {_tags::*} to {chess::htags::%{_i}%} split at " "
+                    loop {_tags::*}:
+                        chess_adjust("tags.%loop-value-2%", {_amount} * 0.2, 3)
+            save yaml "horange"
+    delete {chess::hkey::*}
+    delete {chess::hside::*}
+    delete {chess::htags::*}
+
+# ==========================================
+# Paired self-play: /selfplay <sets> | /selfplay stop
+# Each set is two sequential games: full vs fast, then fast vs full.
+command /selfplay <text> [<text>]:
+    trigger:
+        if arg-1 is "stop":
+            if {chess::selfplay} is not set:
+                send "Self-play isn't running."
+                stop
+            delete {chess::selfplay}
+            add 1 to {chess::session}
+            delete {chess::selfSet}
+            delete {chess::selfLeg}
+            delete {chess::bot}
+            delete {chess::fast}
+            add 1 to {chess::gen}
+            if {chess::pgn} is set:
+                if {chess::over} is not true:
+                    chess_printPGN("*")
+            set {chess::over} to true
+            send "Self-play stopped."
+            stop
+        if arg-2 is set:
+            send "Use /selfplay <sets> or /selfplay stop."
+            stop
+        set {_sets} to arg-1 parsed as integer
+        if {_sets} is not set:
+            send "Use /selfplay <sets> or /selfplay stop."
+            stop
+        if {_sets} < 1:
+            send "Pick at least 1 set."
+            stop
+        if {chess::selfplay} is set:
+            send "Self-play is already running. Use /selfplay stop first."
+            stop
+        # Stop any pending bot work before starting a new series.
+        add 1 to {chess::gen}
+        delete {chess::bot}
+        delete {chess::fast}
+        if {chess::pgn} is set:
+            if {chess::over} is not true:
+                chess_printPGN("*")
+        add 1 to {chess::session}
+        set {chess::selfplay} to {_sets}
+        set {chess::selfSet} to 1
+        set {chess::selfLeg} to 1
+        set {chess::selfTotal} to {_sets}
+        delete {chess::player}
+        if sender is a player:
+            set {chess::player} to player
+        set {_games} to {_sets} * 2
+        send "Starting %{_sets}% sets (%{_games}% games)."
+        chess_nextGame()
+
+function chess_nextGame():
+    set {_session} to {chess::session}
+    wait 2 seconds
+    if {chess::session} is not {_session}:
+        stop
+    if {chess::selfplay} is not set:
+        stop
+    # Full engine is white in leg 1, black in leg 2.
+    delete {chess::fast}
+    set {chess::bot} to "w"
+    if {chess::selfLeg} is 1:
+        send "Set %{chess::selfSet}%/%{chess::selfTotal}%: game 1, full White vs fast Black." to console
+    else:
+        send "Set %{chess::selfSet}%/%{chess::selfTotal}%: game 2, fast White vs full Black." to console
+        set {chess::fast} to true
+    execute console command "fen rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+function chess_saveGame(result: text):
+    set {_n} to yaml value "count" from "horangegames"
+    if {_n} is not set:
+        set {_n} to 0
+    add 1 to {_n}
+    set yaml value "count" from "horangegames" to {_n}
+    set yaml value "games.%{_n}%.pgn" from "horangegames" to "%{chess::pgn}% %{_result}%"
+    set yaml value "games.%{_n}%.result" from "horangegames" to {_result}
+    save yaml "horangegames"
+
+# Can the opponent answer this move by hitting two pieces at once?
+function chess_forkable(name: text, me: text) :: boolean:
+    set {_enemy} to "b"
+    if {_me} is "b":
+        set {_enemy} to "w"
+    set {_part::*} to {_name} split at " "
+    set {_from} to {_part::1}
+    set {_to} to {_part::2}
+    set {_af} to chess_file(first character of {_from})
+    set {_bf} to chess_file(first character of {_to})
+    set {_x} to last character of {_from}
+    set {_y} to last character of {_to}
+    set {_ar} to {_x} parsed as integer
+    set {_br} to {_y} parsed as integer
+    set {_mine} to {chess_sq::%{_af}%::%{_ar}%}
+    set {_taken} to {chess_sq::%{_bf}%::%{_br}%}
+    set {chess_sq::%{_af}%::%{_ar}%} to "."
+    set {chess_sq::%{_bf}%::%{_br}%} to {_mine}
+    set {_found} to false
+    loop chess_gen({_enemy}):
+        if {_found} is false:
+            set {_c} to loop-value
+            set {_ff} to floor({_c} / 1000)
+            set {_fr} to mod(floor({_c} / 100), 10)
+            set {_tf} to mod(floor({_c} / 10), 10)
+            set {_tr} to mod({_c}, 10)
+            set {_p} to {chess_sq::%{_ff}%::%{_fr}%}
+            set {_t} to {chess_sq::%{_tf}%::%{_tr}%}
+            set {chess_sq::%{_ff}%::%{_fr}%} to "."
+            set {chess_sq::%{_tf}%::%{_tr}%} to {_p}
+            if chess_loss({_tf}, {_tr}, {_enemy}) is 0:
+                set {_hits} to 0
+                loop integers between 1 and 8:
+                    set {_f} to loop-value-2
+                    loop integers between 1 and 8:
+                        set {_r} to loop-value-3
+                        set {_o} to {chess_sq::%{_f}%::%{_r}%}
+                        if chess_own({_o}, {_me}) is true:
+                            if chess_val({_o}) >= 3:
+                                if chess_loss({_f}, {_r}, {_me}) > 0:
+                                    add 1 to {_hits}
+                if {_hits} >= 2:
+                    set {_found} to true
+            set {chess_sq::%{_ff}%::%{_fr}%} to {_p}
+            set {chess_sq::%{_tf}%::%{_tr}%} to {_t}
+    set {chess_sq::%{_af}%::%{_ar}%} to {_mine}
+    set {chess_sq::%{_bf}%::%{_br}%} to {_taken}
+    return {_found}
+
+# ==========================================
+# PLAY SITE BRIDGE
+# Requires skript-yaml (already used by HCB).
+# One shared game; do not run /selfplay or other board commands
+# while a website game is active.
+# ==========================================
+
+function hcb_siteFen() :: text:
+    set {_board} to ""
+    loop 8 times:
+        set {_rank} to 9 - loop-number
+        set {_empty} to 0
+        loop integers between 1 and 8:
+            set {_p} to {chess_sq::%loop-value-2%::%{_rank}%}
+            if {_p} is ".":
+                add 1 to {_empty}
+            else:
+                if {_empty} > 0:
+                    set {_board} to "%{_board}%%{_empty}%"
+                    set {_empty} to 0
+                set {_board} to "%{_board}%%{_p}%"
+        if {_empty} > 0:
+            set {_board} to "%{_board}%%{_empty}%"
+        if {_rank} > 1:
+            set {_board} to "%{_board}%/"
+    return "%{_board}% %{chess::turn}% %{chess::castle}% %{chess::ep}% %{chess::halfmove}% %{chess::fullmove}%"
+
+every 1 second:
+    if {hcbsite::busy} is set:
+        stop
+    if {chess::selfplay} is set:
+        stop
+    load yaml "plugins/Skript/htmlyaml_bridge/session.yml" as "hcbsite-request"
+    set {_id} to yaml value "id" from "hcbsite-request"
+    set {_seq} to yaml value "seq" from "hcbsite-request"
+    set {_req} to yaml value "request" from "hcbsite-request"
+    set {_compatCond12} to false
+    if {_id} is not set:
+        set {_compatCond12} to true
+    if {_seq} is not set:
+        set {_compatCond12} to true
+    if {_compatCond12} is true:
+        stop
+    set {_compatCond13} to false
+    if {_req} is not "new":
+        if {_req} is not "move":
+            set {_compatCond13} to true
+    if {_compatCond13} is true:
+        stop
+    if {hcbsite::id} is {_id}:
+        if {hcbsite::seq} is {_seq}:
+            stop
+    set {hcbsite::busy} to true
+    set {hcbsite::id} to {_id}
+    set {hcbsite::seq} to {_seq}
+    set {_side} to yaml value "side" from "hcbsite-request"
+    set {_error} to ""
+    if {_req} is "new":
+        delete {chess::bot}
+        delete {chess::fast}
+        delete {chess::player}
+        add 1 to {chess::gen}
+        execute console command "fen rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+        if {_side} is "w":
+            set {chess::bot} to "b"
+        else:
+            set {chess::bot} to "w"
+        if {chess::bot} is {chess::turn}:
+            chess_botTurn()
+    else:
+        if {chess::over} is true:
+            set {_error} to "Game is over"
+        else if {chess::turn} is {_side}:
+            set {_from} to yaml value "from" from "hcbsite-request"
+            set {_to} to yaml value "to" from "hcbsite-request"
+            set {_promotion} to yaml value "promotion" from "hcbsite-request"
+            # Validate before passing anything to a console command.
+            set {_compatCond14} to false
+            if length of {_from} is not 2:
+                set {_compatCond14} to true
+            if length of {_to} is not 2:
+                set {_compatCond14} to true
+            if {_compatCond14} is true:
+                set {_error} to "Invalid squares"
+            else:
+                set {_ff} to chess_file(first character of {_from})
+                set {_tf} to chess_file(first character of {_to})
+                set {_fr} to last character of {_from} parsed as integer
+                set {_tr} to last character of {_to} parsed as integer
+                set {_compatCond15} to false
+                if {_ff} < 1:
+                    set {_compatCond15} to true
+                if {_ff} > 8:
+                    set {_compatCond15} to true
+                if {_tf} < 1:
+                    set {_compatCond15} to true
+                if {_tf} > 8:
+                    set {_compatCond15} to true
+                set {_compatCond16} to false
+                if {_fr} is not set:
+                    set {_compatCond16} to true
+                if {_tr} is not set:
+                    set {_compatCond16} to true
+                set {_compatCond17} to false
+                if {_fr} < 1:
+                    set {_compatCond17} to true
+                if {_fr} > 8:
+                    set {_compatCond17} to true
+                if {_tr} < 1:
+                    set {_compatCond17} to true
+                if {_tr} > 8:
+                    set {_compatCond17} to true
+                set {_compatCond18} to false
+                if {_promotion} is not "":
+                    if {_promotion} is not "q":
+                        if {_promotion} is not "r":
+                            if {_promotion} is not "b":
+                                if {_promotion} is not "n":
+                                    set {_compatCond18} to true
+                if {_compatCond15} is true:
+                    set {_error} to "Invalid squares"
+                else if {_compatCond16} is true:
+                    set {_error} to "Invalid squares"
+                else if {_compatCond17} is true:
+                    set {_error} to "Invalid squares"
+                else if {_compatCond18} is true:
+                    set {_error} to "Invalid promotion"
+                else if chess_legal({_ff}, {_fr}, {_tf}, {_tr}) is false:
+                    set {_error} to "Illegal move"
+                else:
+                    set {_compatCond19} to false
+                    if {_promotion} is set:
+                        if {_promotion} is not "":
+                            set {_compatCond19} to true
+                    if {_compatCond19} is true:
+                        execute console command "move %{_from}% %{_to}% %{_promotion}%"
+                    else:
+                        execute console command "move %{_from}% %{_to}%"
+        else:
+            set {_error} to "Not your turn"
+    # Bot search may span many ticks. Do not publish a stale board.
+    if {_error} is "":
+        loop 7200 times:
+            if {chess::over} is true:
+                exit loop
+            if {chess::bot} is not {chess::turn}:
+                exit loop
+            wait 1 second
+    set {_compatCond20} to false
+    if {chess::bot} is {chess::turn}:
+        if {chess::over} is not true:
+            set {_compatCond20} to true
+    if {_compatCond20} is true:
+        set {_status} to "waiting"
+    else:
+        set {_status} to "playing"
+    if {chess::over} is true:
+        set {_status} to "finished"
+    set yaml value "id" from "hcbsite-response" to {_id}
+    set yaml value "seq" from "hcbsite-response" to {_seq}
+    set yaml value "fen" from "hcbsite-response" to hcb_siteFen()
+    set yaml value "turn" from "hcbsite-response" to {chess::turn}
+    set yaml value "status" from "hcbsite-response" to {_status}
+    set {_result} to ""
+    if {chess::result} is set:
+        set {_result} to {chess::result}
+    set yaml value "result" from "hcbsite-response" to {_result}
+    set yaml value "error" from "hcbsite-response" to {_error}
+    set {_sitePgn} to ""
+    if {chess::pgn} is set:
+        set {_sitePgn} to {chess::pgn}
+    set yaml value "pgn" from "hcbsite-response" to {_sitePgn}
+    save yaml "hcbsite-response"
+    delete {hcbsite::busy}
+
+on load:
+    load yaml "plugins/Skript/htmlyaml_bridge/response.yml" as "hcbsite-response"
+    delete {hcbsite::busy}
+    delete {hcbsite::id}
+    delete {hcbsite::seq}
